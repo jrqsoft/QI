@@ -37,21 +37,22 @@ User Prompt
 
 ## Measured Numbers (2026-12-29, honest C11 bench — `qi_bare_metal.h` active)
 
-### Real Android ARM64 Silicon (Poco, 8-core, UFS + `O_DIRECT`)
+### Real Android ARM64 Silicon (Poco, 8-core, 11.3 GiB RAM, UFS + `O_DIRECT`, `v0.3.2-android-arm64`)
 
-| Layer | Workload (measured on phone via Termux) | Measured Result |
+| Layer | Workload (measured on phone via Termux — **9/9 tests PASS**) | Measured Result |
 |---|---|---|
-| **CPU Pinning** | 8 cores online (`qi_bare_metal.h` top-down) | `CPU 0..1` OS-reserved · **Compute `CPU 7`** · **Flash-I/O `CPU 6`** |
-| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d (`0 stp/ldp/bl`) | **155.22 ns/prompt** (1.03 ns/byte, **0.91 GiB/s**) |
-| **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on UFS | **4.25 µs/query** (bypasses 27B completely) |
-| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), **`O_DIRECT: YES`**, 8 MiB ping-pong | **13.91 MiB peak `VmHWM`** (**73.6× less RAM**), **2.04 GiB/s** (`0.490 s`), `256/256` prefetch hits |
+| **CPU Pinning & 1/8 RAM** | 8 cores online (`qi_bare_metal.h` top-down) | `CPU 0..1` OS-reserved · **Compute `CPU 7`** · **Flash-I/O `CPU 6`** · ceiling `1,414 MiB` (`LMK halvings=0`) |
+| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d (`0 stp/ldp/bl`) | **`138.36 ns/prompt`** (`0.92 ns/byte`, **`1.02 GiB/s`**) |
+| **Layer 1** (`TiozaoDB .tdbl`, 5k) | Exact `CERTA` hit across 5,000 records on UFS | **`p50 4.08 µs` · `p95 4.31 µs` · `p99 4.54 µs`** (`4.32 µs` avg) |
+| **Layer 1** (`qi_vault` **1,000,000 lessons!**) | `2,097,152 × 16 B` (`32.00 MiB`, `47.68%` load), ingested in `18.84 s` | **HIT `p50 4.69 µs` / `p99 7.31 µs`** · **MISS `p50 1.62 µs` / `p99 2.08 µs`** (`5k/5k`) · **`36.37 MiB` `VmRSS`** (`56.58 MiB` `VmHWM`) |
+| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), **`O_DIRECT: YES`**, 8 MiB ping-pong | **`2.06 GiB/s`** (`0.485 s`) / **`12.47 MiB` `VmRSS`** (**82.1× less RAM**), `256/256` prefetch hits |
 
-### v0.3.1 Transactional Vault (`qi_vault`) — 50k & 1,000,000-Lesson Scale (Pure CPU, Linux x86_64)
+### Side-by-Side at 1,000,000 Committed Lessons (`qi_vault` v0.3.2 — Pure CPU)
 
-| Scale (`N` Committed Lessons) | `qi_master.idx` (`16 B/slot`, `<50%` load) | Exact HIT (`p50` / `p99`) | Exact MISS (`p50` / `p99`) | Vault `VmRSS` | Concurrency (`rename` atomic) |
-|---:|---|---:|---:|---:|---|
-| **50,000** *(vs v0.2 `54.48 µs` / `36.45 MiB`)* | `131,072` slots (`2.00 MiB`) | **`3.85 µs`** avg (**14.2× faster**) | **`1.21 µs`** avg (**45× faster**) | **`2.85 MiB`** (**12.8× less**) | Atomic `rename()` |
-| **1,000,000** *(ingested in `11.54 s`, `0` collisions)* | **`2,097,152` slots (`32.00 MiB`, `47.68%` load)** | **`2.80 µs` / `5.72 µs`** (`1.457` avg probes) | **`0.71 µs` / `1.08 µs`** (`2.327` avg probes) | **`~32.7 MiB`** *(+16 MiB transient rehash peak)* | **`11,730 / 11,730` OK (`0` EINVAL/EIO)** |
+| Hardware | Ingest 1M | `qi_master.idx` (`47.68%` load) | HIT (`p50` / `p95` / `p99`) | MISS (`p50` / `p95` / `p99`) | `VmRSS` / `VmHWM` | Concurrency (`rename` atomic) |
+|---|---:|---|---:|---:|---:|---|
+| **Linux x86_64** (4 CPUs VM) | `12.49 s` | `32.00 MiB` (`2,097,152` slots) | **`3.20` / `5.00` / `6.89 µs`** | **`0.81` / `1.07` / `1.26 µs`** | `~32.7 MiB` / `~48+ MiB` | `12,452/12,452` OK (`0` err) |
+| **Poco Android ARM64** (8 CPUs + UFS) | **`18.84 s`** | `32.00 MiB` (`2,097,152` slots) | **`4.69` / `5.92` / `7.31 µs`** | **`1.62` / `1.85` / `2.08 µs`** | **`36.37` / `56.58 MiB`** | **`1,831/1,831` OK (`0` err)** |
 
 ### Linux x86_64 Reference (4-core VM, `O_DIRECT: YES`)
 
