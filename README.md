@@ -51,7 +51,7 @@ User Prompt
 | **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on disk | **1.48 µs/query** (bypasses 27B model) |
 | **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), `O_DIRECT` + ping-pong | **8.88 MiB peak `VmHWM`** (**115.3× less RAM**), **1.18 GiB/s**, `256/256` prefetch hits |
 
-See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including real Poco screenshot `assets/poco-arm64-bench.jpg`) and honest physical limits.
+See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including real Poco screenshot `assets/poco-arm64-bench.jpg`), [VERDICT-ANTIGRAVITY.md](VERDICT-ANTIGRAVITY.md) for the independent 50,000-lesson stress test & honest v0.3 limits, and physical limits.
 
 ---
 
