@@ -14,8 +14,12 @@ case "${1:-help}" in
     "${DIR}/qi_test"
     ;;
   bench)
-    echo "[QI Android ARM64] Running honest RAM & Flash-as-RAM benchmark..."
-    "${DIR}/qi_bench"
+    echo "[QI Android ARM64] Running honest RAM, p50/p95/p99 & Flash-as-RAM benchmark..."
+    if [ -n "${2:-}" ]; then
+      "${DIR}/qi_bench" "$2"
+    else
+      "${DIR}/qi_bench"
+    fi
     ;;
   convert)
     if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then
