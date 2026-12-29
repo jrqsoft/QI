@@ -25,7 +25,26 @@ All 4 verification suites passed with zero compiler warnings:
 
 ---
 
-## 2. Measured Performance (`make bench` + `objdump -d` / `llvm-objdump -d`)
+## 2. Measured Performance — Real Android ARM64 Silicon (Poco, 2026-12-29)
+
+Measured directly on real **Android ARM64 hardware (Poco, 8-core, UFS flash, Termux, release `v0.1.1-android-arm64`)**:
+
+- **Tests (`./run_qi_android.sh test`):** **5/5 `ALL TESTS PASSED`** (including `TrigLut max_err=8.34e-07`, `TQ1_0` dot-product, `GGUF->TDB` + tamper `-EILSEQ`, and `.tdbl` self-learning + DPO export).
+- **Top-down OS-safe pinning:** `CPUs online: 8` → `CPU 0..1` reserved for Android OS/IRQ/UI · **Compute pinned to `CPU 7`** · **Flash-I/O pinned to `CPU 6`**.
+
+| Benchmark (Poco Android ARM64) | Measured Metric | Details |
+|---|---|---|
+| **Layer 0: `qi_prompt_opcode64`** | **155.22 ns / prompt** | 151 B prompt, 2M iters, **1.03 ns/byte**, **0.91 GiB/s**, 2,816 B L1d, **`0 stp / 0 ldp / 0 bl`** |
+| **Layer 1: TiozaoDB `.tdbl` exact hit** | **4.25 µs / query** | 5,000 records on UFS — answers without waking the 27B model |
+| **Layer 2: TiozaoDB `.tdb` Flash-as-RAM** | **13.91 MiB peak `VmHWM`** | Streamed **1,024.00 MiB** (`5.09B TQ1_0` params) via **`O_DIRECT: YES`** through fixed **8.00 MiB** ping-pong arena in **0.490 s** (**2.04 GiB/s**, `256/256` prefetch hits, **73.6× less RAM**) |
+
+<p align="center">
+  <img src="assets/poco-arm64-bench.jpg" alt="Real Poco Android ARM64 QI benchmark output (2.04 GiB/s O_DIRECT in 13.91 MiB VmHWM)" width="360" />
+</p>
+
+---
+
+## 3. Linux x86_64 Reference & Assembly Audit (`make bench` + `objdump -d` / `llvm-objdump -d`)
 
 - **Top-down OS-safe pinning (`src/qi_bare_metal.h`):** 4 CPUs online → `CPU 0..1` reserved for OS/IRQ/UI, **Compute pinned to `CPU 3`**, **Flash-I/O pinned to `CPU 2`**.
 - **x86_64 assembly audit (`objdump -d`):** `qi_prompt_opcode64` = **`0` `push` / `0` `pop` / `0` `call`**; `qi_dot_tq1_0_f32` = **`0` `call`**.
@@ -34,7 +53,7 @@ All 4 verification suites passed with zero compiler warnings:
   - `qi_dot_tq1_0_f32` = **`0` `bl`**.
   - All 6 stripped Android ARM64 executables (`qi`, `gguf2tdb`, `qi_test`, `qi_bench`, patched Loyal 6GB `llama-server`, `llama-cli`) depend ONLY on Android system `[libc.so, libm.so, libdl.so]` via `/system/bin/linker64` (zero external `.so`).
 
-| Benchmark | Measured Metric | Details |
+| Benchmark (x86_64 VM) | Measured Metric | Details |
 |---|---|---|
 | **Layer 0: `qi_prompt_opcode64`** | **111.48 ns / prompt** | 151 B prompt, 2M iters, **0.74 ns/byte**, **1.26 GiB/s**, 2,816 B L1d table, **`0` push/pop** |
 | **Layer 1: TiozaoDB `.tdbl` exact hit** | **1.48 µs / query** | 5,000 records on disk — answers without waking the 27B model |

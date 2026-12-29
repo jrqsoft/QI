@@ -43,15 +43,28 @@ fi
 git fetch --depth 1 origin "${COMMIT}"
 git checkout --force FETCH_HEAD
 
+QI_FLASH_PATCH="${RUNTIME_DIR}/qi-flash-stream.patch"
 if git apply --check "${PATCH}" 2>/dev/null; then
     echo "[QI] Applying Loyal 6GB explicit-post Hadamard patch..."
     git apply "${PATCH}"
 else
-    echo "[QI] Patch already applied or checking reverse..."
+    echo "[QI] explicit-post patch already applied or checking reverse..."
     git apply --reverse --check "${PATCH}" >/dev/null 2>&1 || {
-        echo "[QI] ERROR: patch does not cleanly apply on ${COMMIT}" >&2
+        echo "[QI] ERROR: explicit-post patch does not cleanly apply on ${COMMIT}" >&2
         exit 1
     }
+fi
+
+if [[ -f "${QI_FLASH_PATCH}" ]]; then
+    if git apply --check "${QI_FLASH_PATCH}" 2>/dev/null; then
+        echo "[QI] Applying QI Flash-as-RAM (zero MAP_POPULATE + per-node evict + top-down pin) patch..."
+        git apply "${QI_FLASH_PATCH}"
+    else
+        git apply --reverse --check "${QI_FLASH_PATCH}" >/dev/null 2>&1 || {
+            echo "[QI] ERROR: qi-flash-stream.patch does not cleanly apply" >&2
+            exit 1
+        }
+    fi
 fi
 
 # 3. Configure and build llama-server (CPU ARM64 NEON/dotprod or host CPU)

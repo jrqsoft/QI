@@ -33,7 +33,9 @@ case "${1:-help}" in
       echo "Download Loyal 6GB from: https://huggingface.co/LoyalAI/loyal-6gb"
       exit 1
     fi
-    echo "[QI Android ARM64] Starting patched Loyal 6GB server (low-RAM mmap, ctx=${CTX}, threads=${THREADS})..."
+    export QI_FLASH_STREAM="${QI_FLASH_STREAM:-1}"
+    export QI_PIN_TOPDOWN="${QI_PIN_TOPDOWN:-1}"
+    echo "[QI Android ARM64] Starting Loyal 6GB (QI_FLASH_STREAM=${QI_FLASH_STREAM}, QI_PIN_TOPDOWN=${QI_PIN_TOPDOWN}, ctx=${CTX}, threads=${THREADS})..."
     exec "${DIR}/llama-server" \
       --model "${MODEL}" \
       --alias loyal \

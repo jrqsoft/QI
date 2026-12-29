@@ -1,0 +1,301 @@
+diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
+index dc6453c..16c2500 100644
+--- a/ggml/include/ggml-cpu.h
++++ b/ggml/include/ggml-cpu.h
+@@ -147,6 +147,10 @@ extern "C" {
+     GGML_BACKEND_API void ggml_cpu_fp32_to_bf16(const float *, ggml_bf16_t *, int64_t);
+     GGML_BACKEND_API void ggml_cpu_bf16_to_fp32(const ggml_bf16_t *, float *, int64_t);
+ 
++    /* QI (Queiroz Intelligence) Flash-as-RAM mmap streamer hooks */
++    GGML_BACKEND_API void ggml_qi_flash_register_mmap  (const void * base, size_t size, int fd);
++    GGML_BACKEND_API void ggml_qi_flash_unregister_mmap(const void * base);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 39920c7..dbfbde2 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3255,6 +3255,183 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++/* ---- QI (Queiroz Intelligence) Flash-as-RAM Streamer & Top-Down Pinning ---- */
++
++#if defined(__linux__) || defined(__ANDROID__)
++#include <fcntl.h>
++#include <sched.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
++#define QI_MAX_MMAP_REGIONS 8
++
++typedef struct {
++    uintptr_t base;
++    size_t    size;
++    int       fd;
++} qi_mmap_region_t;
++
++static qi_mmap_region_t g_qi_mmaps[QI_MAX_MMAP_REGIONS];
++static int              g_qi_mmap_count = 0;
++
++void ggml_qi_flash_register_mmap(const void * base, size_t size, int fd) {
++    if (!base || size == 0) {
++        return;
++    }
++    if (g_qi_mmap_count < QI_MAX_MMAP_REGIONS) {
++        g_qi_mmaps[g_qi_mmap_count].base = (uintptr_t) base;
++        g_qi_mmaps[g_qi_mmap_count].size = size;
++        g_qi_mmaps[g_qi_mmap_count].fd   = fd;
++        g_qi_mmap_count++;
++    }
++}
++
++void ggml_qi_flash_unregister_mmap(const void * base) {
++    uintptr_t b = (uintptr_t) base;
++    for (int i = 0; i < g_qi_mmap_count; ++i) {
++        if (g_qi_mmaps[i].base == b) {
++            g_qi_mmaps[i] = g_qi_mmaps[g_qi_mmap_count - 1];
++            g_qi_mmap_count--;
++            return;
++        }
++    }
++}
++
++static inline int qi_flash_stream_enabled(void) {
++    static int cached = -1;
++    if (cached < 0) {
++        const char * e = getenv("QI_FLASH_STREAM");
++        cached = (e && e[0] == '1') ? 1 : 0;
++    }
++    return cached;
++}
++
++static inline int qi_pin_topdown_enabled(void) {
++    static int cached = -1;
++    if (cached < 0) {
++        const char * e = getenv("QI_PIN_TOPDOWN");
++        if (e) {
++            cached = (e[0] == '1') ? 1 : 0;
++        } else {
++            cached = qi_flash_stream_enabled();
++        }
++    }
++    return cached;
++}
++
++static inline size_t qi_flash_min_bytes(void) {
++    static size_t cached = 0;
++    if (cached == 0) {
++        const char * e = getenv("QI_FLASH_MIN_BYTES");
++        long v = e ? atol(e) : 0;
++        cached = (v >= 4096) ? (size_t) v : (256u * 1024u); /* default 256 KiB */
++    }
++    return cached;
++}
++
++static inline void qi_pin_thread_top_down(int ith) {
++#if defined(__linux__) || defined(__ANDROID__)
++    if (!qi_pin_topdown_enabled()) {
++        return;
++    }
++    long n = sysconf(_SC_NPROCESSORS_ONLN);
++    int ncpu = (n > 0) ? (int) n : 1;
++    if (ncpu <= 1) {
++        return;
++    }
++    int os_reserved = (ncpu >= 4) ? 2 : (ncpu == 3 ? 1 : 0);
++    int pool = ncpu - os_reserved;
++    if (pool < 1) {
++        pool = 1;
++    }
++    /* Scan top-down from Prime/Performance core (ncpu - 1) down to os_reserved */
++    int target_cpu = (ncpu - 1) - (ith % pool);
++    cpu_set_t set;
++    CPU_ZERO(&set);
++    CPU_SET(target_cpu, &set);
++    (void) sched_setaffinity(0, sizeof(set), &set);
++#else
++    (void) ith;
++#endif
++}
++
++static inline const qi_mmap_region_t * qi_find_mmap_region(const void * ptr, size_t nbytes) {
++    if (!ptr || nbytes < qi_flash_min_bytes() || g_qi_mmap_count == 0) {
++        return NULL;
++    }
++    uintptr_t p = (uintptr_t) ptr;
++    for (int i = 0; i < g_qi_mmap_count; ++i) {
++        uintptr_t b = g_qi_mmaps[i].base;
++        if (p >= b && (p - b) + nbytes <= g_qi_mmaps[i].size) {
++            return &g_qi_mmaps[i];
++        }
++    }
++    return NULL;
++}
++
++static inline bool qi_is_weight_op(enum ggml_op op) {
++    return op == GGML_OP_MUL_MAT || op == GGML_OP_MUL_MAT_ID || op == GGML_OP_GET_ROWS;
++}
++
++static inline void qi_flash_advise_tensor(const struct ggml_tensor * t, int evict) {
++#if defined(__linux__) || defined(__ANDROID__)
++    if (!t || !t->data) {
++        return;
++    }
++    const size_t nbytes = ggml_nbytes(t);
++    const qi_mmap_region_t * reg = qi_find_mmap_region(t->data, nbytes);
++    if (!reg) {
++        return;
++    }
++    const size_t pg = (size_t) sysconf(_SC_PAGESIZE);
++    uintptr_t start = (uintptr_t) t->data;
++    uintptr_t end   = start + nbytes;
++
++    if (evict) {
++        /* Strictly interior pages: never evict a boundary page shared with the next tensor */
++        uintptr_t a_start = (start + pg - 1u) & ~(pg - 1u);
++        uintptr_t a_end   = end & ~(pg - 1u);
++        if (a_end > a_start) {
++            size_t len = (size_t) (a_end - a_start);
++            (void) madvise((void *) a_start, len, MADV_DONTNEED);
++#ifdef POSIX_FADV_DONTNEED
++            if (reg->fd >= 0) {
++                (void) posix_fadvise(reg->fd, (off_t) (a_start - reg->base), (off_t) len, POSIX_FADV_DONTNEED);
++            }
++#endif
++        }
++    } else {
++        /* Prefetch full tensor into UFS readahead while current tensor computes */
++        uintptr_t a_start = start & ~(pg - 1u);
++        uintptr_t a_end   = (end + pg - 1u) & ~(pg - 1u);
++        uintptr_t reg_end = reg->base + reg->size;
++        if (a_end > reg_end) {
++            a_end = reg_end;
++        }
++        if (a_end > a_start) {
++            (void) madvise((void *) a_start, (size_t) (a_end - a_start), MADV_WILLNEED);
++        }
++    }
++#else
++    (void) t;
++    (void) evict;
++#endif
++}
++
++static inline void qi_flash_prefetch_next(const struct ggml_cgraph * cgraph, int cur_node_n) {
++    for (int k = cur_node_n + 1; k < cgraph->n_nodes && k <= cur_node_n + 4; ++k) {
++        const struct ggml_tensor * next = cgraph->nodes[k];
++        if (!next || !qi_is_weight_op(next->op) || !next->src[0]) {
++            continue;
++        }
++        if (qi_find_mmap_region(next->src[0]->data, ggml_nbytes(next->src[0]))) {
++            qi_flash_advise_tensor(next->src[0], 0);
++            return;
++        }
++    }
++}
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3267,6 +3444,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #else
+     set_numa_thread_affinity(state->ith);
+ #endif
++    qi_pin_thread_top_down(state->ith);
++
++    const int qi_flash = qi_flash_stream_enabled() && (g_qi_mmap_count > 0);
+ 
+     struct ggml_compute_params params = {
+         /*.ith        =*/ state->ith,
+@@ -3295,6 +3475,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             continue;
+         }
+ 
++        const int start_node = node_n;
++        if (qi_flash && state->ith == 0 && qi_is_weight_op(node->op)) {
++            qi_flash_prefetch_next(cgraph, node_n);
++        }
++
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+@@ -3312,6 +3497,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ 
+         if (node_n + 1 < cgraph->n_nodes) {
+             ggml_barrier(state->threadpool);
++            if (qi_flash && state->ith == 0) {
++                for (int k = start_node; k <= node_n; ++k) {
++                    const struct ggml_tensor * done = cgraph->nodes[k];
++                    if (done && qi_is_weight_op(done->op) && done->src[0]) {
++                        qi_flash_advise_tensor(done->src[0], 1);
++                    }
++                }
++            }
+         }
+     }
+ 
+@@ -3322,6 +3515,12 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #endif
+ 
+     ggml_barrier(state->threadpool);
++    if (qi_flash && state->ith == 0 && cgraph->n_nodes > 0) {
++        const struct ggml_tensor * last = cgraph->nodes[cgraph->n_nodes - 1];
++        if (last && qi_is_weight_op(last->op) && last->src[0]) {
++            qi_flash_advise_tensor(last->src[0], 1);
++        }
++    }
+ 
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 02e4ede..27c88e8 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -1,6 +1,9 @@
+ #include "llama-mmap.h"
+ 
+ #include "llama-impl.h"
++#include "ggml-cpu.h"
++
++#include <cstdlib>
+ 
+ #include "ggml.h"
+ 
+@@ -709,7 +712,9 @@ struct llama_mmap::impl {
+         size = file->size();
+         int fd = file->file_id();
+         int flags = MAP_SHARED;
+-        if (numa) { prefetch = 0; }
++        const char * qi_env = std::getenv("QI_FLASH_STREAM");
++        const bool qi_flash_stream = (qi_env != nullptr && qi_env[0] == '1');
++        if (numa || qi_flash_stream) { prefetch = 0; }
+ #ifdef __linux__
+         if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
+             LLAMA_LOG_WARN("warning: posix_fadvise(.., POSIX_FADV_SEQUENTIAL) failed: %s\n",
+@@ -722,6 +727,14 @@ struct llama_mmap::impl {
+         if (addr == MAP_FAILED) {
+             throw std::runtime_error(format("mmap failed: %s", strerror(errno)));
+         }
++        if (qi_flash_stream) {
++            ggml_qi_flash_register_mmap(addr, file->size(), fd);
++#ifdef POSIX_FADV_DONTNEED
++            (void) posix_fadvise(fd, 0, file->size(), POSIX_FADV_DONTNEED);
++#endif
++            LLAMA_LOG_INFO("QI Flash-as-RAM: zero MAP_POPULATE, per-node prefetch+evict enabled (%zu MiB backing file)\n",
++                    file->size() >> 20);
++        }
+ 
+         // page-aligned madvise over [beg, end), clamped to the file
+         auto advise = [&](size_t beg, size_t end, int advice, const char * name) {
+@@ -803,6 +816,7 @@ struct llama_mmap::impl {
+     }
+ 
+     ~impl() {
++        ggml_qi_flash_unregister_mmap(addr);
+         for (const auto & frag : mapped_fragments) {
+             if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
+                 LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));

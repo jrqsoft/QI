@@ -34,13 +34,24 @@ User Prompt
 
 ## Measured Numbers (2026-12-29, honest C11 bench — `qi_bare_metal.h` active)
 
+### Real Android ARM64 Silicon (Poco, 8-core, UFS + `O_DIRECT`)
+
+| Layer | Workload (measured on phone via Termux) | Measured Result |
+|---|---|---|
+| **CPU Pinning** | 8 cores online (`qi_bare_metal.h` top-down) | `CPU 0..1` OS-reserved · **Compute `CPU 7`** · **Flash-I/O `CPU 6`** |
+| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d (`0 stp/ldp/bl`) | **155.22 ns/prompt** (1.03 ns/byte, **0.91 GiB/s**) |
+| **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on UFS | **4.25 µs/query** (bypasses 27B completely) |
+| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), **`O_DIRECT: YES`**, 8 MiB ping-pong | **13.91 MiB peak `VmHWM`** (**73.6× less RAM**), **2.04 GiB/s** (`0.490 s`), `256/256` prefetch hits |
+
+### Linux x86_64 Reference (4-core VM, `O_DIRECT: YES`)
+
 | Layer | Workload | Measured Result |
 |---|---|---|
-| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d table | **111.48 ns/prompt** (0.74 ns/byte, **1.26 GiB/s**), **`0` push/pop** (verified via `objdump -d`) |
+| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d (`0 push/pop/call`) | **111.48 ns/prompt** (0.74 ns/byte, **1.26 GiB/s**) |
 | **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on disk | **1.48 µs/query** (bypasses 27B model) |
-| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), `O_DIRECT` + ping-pong, top-down pin (`CPU 3` compute / `CPU 2` I/O, `CPU 0..1` OS-reserved) | **8.88 MiB peak `VmHWM`** (**115.3× less RAM**), **1.18 GiB/s**, `256/256` prefetch hits |
+| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), `O_DIRECT` + ping-pong | **8.88 MiB peak `VmHWM`** (**115.3× less RAM**), **1.18 GiB/s**, `256/256` prefetch hits |
 
-See [BENCHMARK.md](BENCHMARK.md) for the full verification report and honest physical limits (including Android UFS 3.1 / UFS 4.0 decode ceilings for a 6.16 GB model).
+See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including real Poco screenshot `assets/poco-arm64-bench.jpg`) and honest physical limits.
 
 ---
 
@@ -67,7 +78,9 @@ make bench
 
 ### Build or Run on Android ARM64 (Termux / `adb shell` — Zero External `.so`)
 
-The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`) and `explicit-post` Hadamard patch are bundled under `runtime/loyal-6gb/`.
+The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`), `explicit-post` Hadamard patch, and **QI v0.2 Flash-as-RAM patch (`qi-flash-stream.patch`)** are bundled under `runtime/loyal-6gb/`:
+- **`QI_FLASH_STREAM=1`:** disables startup `MAP_POPULATE` (prevents 6 GB OOM on 4 GB/6 GB phones), prefetches the next weight tensor (`MADV_WILLNEED`) during compute, and immediately evicts interior pages of finished tensors (`MADV_DONTNEED` + `POSIX_FADV_DONTNEED`) so `VmRSS` and kernel page cache stay flat.
+- **`QI_PIN_TOPDOWN=1`:** pins `ggml` worker threads top-down from `ncpu - 1` (Android Prime/Performance cores) while leaving `CPU 0..1` free for OS/IRQ/UI.
 
 ```bash
 # On Android Termux (native ARM64) or Linux host:
@@ -83,7 +96,7 @@ Using the Android ARM64 runner (`android/run_qi_android.sh`) directly on the pho
 ./run_qi_android.sh test                         # Run all 5 C11 suites on Android
 ./run_qi_android.sh bench                        # Measure real VmRSS/VmHWM on UFS flash
 ./run_qi_android.sh convert loyal-6gb.gguf loyal-6gb.tdb
-./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch patched Loyal 6GB (port 8080)
+./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch Loyal 6GB with QI_FLASH_STREAM=1 (port 8080)
 ```
 
 ### Run the Interactive Self-Learning QI Agent
