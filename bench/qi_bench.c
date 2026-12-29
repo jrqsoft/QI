@@ -254,9 +254,22 @@ int main(void) {
     int ncpu = qi_bm_online_cpus();
     int os_res = qi_bm_os_reserved_cpus(ncpu);
 
+    qi_sys_meminfo_t mi;
+    qi_ram_policy_t pol;
     printf("=== QI (Queiroz Intelligence) — Honest Benchmark Suite ===\n");
-    printf("    CPUs online: %d | OS reserved: [0..%d] | Compute pin: CPU %d | Flash-I/O pin: CPU %d\n\n",
+    printf("    CPUs online: %d | OS reserved: [0..%d] | Compute pin: CPU %d | Flash-I/O pin: CPU %d\n",
            ncpu, os_res > 0 ? os_res - 1 : 0, cpus[0], cpus[1]);
+    if (qi_read_sys_meminfo(&mi) == 0) {
+        qi_compute_ram_policy(mi.mem_total_bytes, mi.mem_avail_bytes, 0, 0, &pol);
+        printf("    RAM 1/8 cap: %.0f MiB total | %.0f MiB avail -> ceiling %.0f MiB (2x%.0f MiB max slots, LMK halvings=%u, on-demand)\n\n",
+               (double)mi.mem_total_bytes / (1024.0 * 1024.0),
+               (double)mi.mem_avail_bytes / (1024.0 * 1024.0),
+               (double)pol.effective_budget_bytes / (1024.0 * 1024.0),
+               (double)pol.max_slot_bytes / (1024.0 * 1024.0),
+               pol.lmk_halvings);
+    } else {
+        printf("\n");
+    }
     bench_prompt_opcode();
     printf("\n");
     bench_learning_lookup();

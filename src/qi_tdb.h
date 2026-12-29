@@ -237,6 +237,47 @@ typedef struct {
 
 int qi_read_proc_mem(qi_proc_mem_t *out);
 
+/* ---- Adaptive 1/8 RAM Cache Policy & Android Anti-LMK Pressure Guard ---- */
+
+#define QI_POLICY_DEFAULT_MIN_BYTES  (UINT64_C(32)   << 20) /*   32 MiB floor */
+#define QI_POLICY_DEFAULT_MAX_BYTES  (UINT64_C(1536) << 20) /* 1536 MiB (1.5 GiB) ceiling */
+
+typedef struct {
+    uint64_t mem_total_bytes;
+    uint64_t mem_avail_bytes;
+} qi_sys_meminfo_t;
+
+typedef struct {
+    uint64_t base_budget_bytes;      /* clamp(mem_total / 8, min_cap, max_cap) */
+    uint64_t effective_budget_bytes; /* After anti-LMK halving under memory pressure */
+    uint64_t max_slot_bytes;         /* Ceiling per ping-pong slot = effective_budget / 2 */
+    uint64_t min_cap_bytes;
+    uint64_t max_cap_bytes;
+    uint32_t lmk_halvings;           /* Number of times budget halved due to low MemAvailable */
+    bool     under_pressure;
+} qi_ram_policy_t;
+
+/* Reads MemTotal and MemAvailable from /proc/meminfo. */
+int qi_read_sys_meminfo(qi_sys_meminfo_t *out);
+
+/*
+ * Pure deterministic policy calculator (on-demand ceiling, NOT upfront boot allocation):
+ *   base = clamp(mem_total / 8, min_cap, max_cap)
+ *   while (mem_avail > 0 && mem_avail < effective * 2 && effective > min_cap):
+ *       effective = max(effective / 2, min_cap)   // anti-LMK survival fallback
+ *   max_slot_bytes = effective / 2 (for 2-slot O_DIRECT ping-pong)
+ */
+void qi_compute_ram_policy(uint64_t mem_total_bytes,
+                           uint64_t mem_avail_bytes,
+                           uint64_t min_cap_bytes,
+                           uint64_t max_cap_bytes,
+                           qi_ram_policy_t *out);
+
+/* Convenience: reads live /proc/meminfo and computes adaptive 1/8 policy. */
+int qi_get_live_ram_policy(uint64_t min_cap_bytes,
+                           uint64_t max_cap_bytes,
+                           qi_ram_policy_t *out);
+
 #ifdef __cplusplus
 }
 #endif

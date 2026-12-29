@@ -78,8 +78,9 @@ make bench
 
 ### Build or Run on Android ARM64 (Termux / `adb shell` — Zero External `.so`)
 
-The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`), `explicit-post` Hadamard patch, and **QI v0.2 Flash-as-RAM patch (`qi-flash-stream.patch`)** are bundled under `runtime/loyal-6gb/`:
-- **`QI_FLASH_STREAM=1`:** disables startup `MAP_POPULATE` (prevents 6 GB OOM on 4 GB/6 GB phones), prefetches the next weight tensor (`MADV_WILLNEED`) during compute, and immediately evicts interior pages of finished tensors (`MADV_DONTNEED` + `POSIX_FADV_DONTNEED`) so `VmRSS` and kernel page cache stay flat.
+The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`), `explicit-post` Hadamard patch, and **QI v0.2.1 Flash-as-RAM + Adaptive 1/8 RAM Policy (`qi-flash-stream.patch`)** are bundled under `runtime/loyal-6gb/`:
+- **`QI_FLASH_STREAM=1`:** disables startup `MAP_POPULATE` (zero upfront boot allocation), prefetches the next weight tensor (`MADV_WILLNEED`) during compute, and immediately evicts interior pages of tensors beyond the budget (`MADV_DONTNEED` + `POSIX_FADV_DONTNEED`).
+- **`QI_CACHE_BUDGET_MB=auto` (Adaptive 1/8 RAM Ceiling + Anti-LMK Guard):** computes `clamp(MemTotal / 8, 32 MiB, 1536 MiB)` (**4 GB → 512 MiB**, **6 GB → 768 MiB**, **8 GB → 1 GiB**, **12 GB → 1.5 GiB**) as an **on-demand ceiling** (not upfront boot allocation). If Android `MemAvailable` drops under pressure (`MemAvailable < 2 × budget`), the ceiling **halves progressively down to 32 MiB** instead of letting LMK kill the process. Set `QI_CACHE_BUDGET_MB=0` for extreme zero-cache streaming.
 - **`QI_PIN_TOPDOWN=1`:** pins `ggml` worker threads top-down from `ncpu - 1` (Android Prime/Performance cores) while leaving `CPU 0..1` free for OS/IRQ/UI.
 
 ```bash
@@ -93,10 +94,11 @@ ANDROID_NDK=/path/to/android-ndk ./scripts/build_loyal_android.sh
 Using the Android ARM64 runner (`android/run_qi_android.sh`) directly on the phone (Termux or `/data/local/tmp/qi`):
 
 ```sh
-./run_qi_android.sh test                         # Run all 5 C11 suites on Android
+./run_qi_android.sh policy                       # Inspect live 1/8 RAM ceiling & anti-LMK status
+./run_qi_android.sh test                         # Run all 6 C11 suites on Android
 ./run_qi_android.sh bench                        # Measure real VmRSS/VmHWM on UFS flash
 ./run_qi_android.sh convert loyal-6gb.gguf loyal-6gb.tdb
-./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch Loyal 6GB with QI_FLASH_STREAM=1 (port 8080)
+./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch Loyal 6GB with QI_FLASH_STREAM=1 + 1/8 adaptive cap
 ```
 
 ### Run the Interactive Self-Learning QI Agent

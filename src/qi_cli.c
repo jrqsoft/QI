@@ -277,10 +277,41 @@ static int cmd_dpo_export(const char *db_path, const char *out_path) {
     return 0;
 }
 
+static int cmd_policy(void) {
+    qi_sys_meminfo_t mi;
+    qi_ram_policy_t pol;
+    if (qi_read_sys_meminfo(&mi) != 0) {
+        fprintf(stderr, "error: cannot read /proc/meminfo\n");
+        return 1;
+    }
+    qi_compute_ram_policy(mi.mem_total_bytes, mi.mem_avail_bytes, 0, 0, &pol);
+    printf("QI Adaptive 1/8 RAM Cache Policy (on-demand ceiling, zero upfront allocation)\n");
+    printf("  MemTotal        : %.0f MiB (%.2f GiB)\n",
+           (double)mi.mem_total_bytes / (1024.0 * 1024.0),
+           (double)mi.mem_total_bytes / (1024.0 * 1024.0 * 1024.0));
+    printf("  MemAvailable    : %.0f MiB (%.2f GiB)\n",
+           (double)mi.mem_avail_bytes / (1024.0 * 1024.0),
+           (double)mi.mem_avail_bytes / (1024.0 * 1024.0 * 1024.0));
+    printf("  Base 1/8 cap    : %.0f MiB (clamp [%.0f .. %.0f] MiB)\n",
+           (double)pol.base_budget_bytes / (1024.0 * 1024.0),
+           (double)pol.min_cap_bytes / (1024.0 * 1024.0),
+           (double)pol.max_cap_bytes / (1024.0 * 1024.0));
+    printf("  Effective cap   : %.0f MiB (anti-LMK halvings=%u, pressure=%s)\n",
+           (double)pol.effective_budget_bytes / (1024.0 * 1024.0),
+           pol.lmk_halvings,
+           pol.under_pressure ? "YES" : "NO");
+    printf("  Ping-pong slots : up to 2 x %.0f MiB (grows only on demand)\n",
+           (double)pol.max_slot_bytes / (1024.0 * 1024.0));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         print_usage(argv[0]);
         return 1;
+    }
+    if (strcmp(argv[1], "policy") == 0) {
+        return cmd_policy();
     }
     if (strcmp(argv[1], "opcode") == 0 && argc >= 3) {
         return cmd_opcode(argv[2]);

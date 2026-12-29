@@ -358,11 +358,56 @@ static void test_bare_metal_luts(void) {
            max_err);
 }
 
+static void test_adaptive_ram_policy(void) {
+    const uint64_t GiB = UINT64_C(1) << 30;
+    const uint64_t MiB = UINT64_C(1) << 20;
+    qi_ram_policy_t p;
+
+    /* Standard 1/8 RAM table (4 GB -> 512 MiB, 6 GB -> 768 MiB, 8 GB -> 1 GiB, 12 GB -> 1.5 GiB) */
+    qi_compute_ram_policy(4u * GiB,  3u * GiB,  0, 0, &p);
+    assert(p.base_budget_bytes == 512u * MiB && p.effective_budget_bytes == 512u * MiB && p.max_slot_bytes == 256u * MiB && !p.under_pressure);
+
+    qi_compute_ram_policy(6u * GiB,  4u * GiB,  0, 0, &p);
+    assert(p.base_budget_bytes == 768u * MiB && p.effective_budget_bytes == 768u * MiB && p.max_slot_bytes == 384u * MiB);
+
+    qi_compute_ram_policy(8u * GiB,  5u * GiB,  0, 0, &p);
+    assert(p.base_budget_bytes == 1024u * MiB && p.effective_budget_bytes == 1024u * MiB && p.max_slot_bytes == 512u * MiB);
+
+    qi_compute_ram_policy(12u * GiB, 8u * GiB,  0, 0, &p);
+    assert(p.base_budget_bytes == 1536u * MiB && p.effective_budget_bytes == 1536u * MiB && p.max_slot_bytes == 768u * MiB);
+
+    /* Floor clamp on tiny 128 MiB device -> 32 MiB floor */
+    qi_compute_ram_policy(128u * MiB, 96u * MiB, 0, 0, &p);
+    assert(p.base_budget_bytes == 32u * MiB && p.effective_budget_bytes == 32u * MiB);
+
+    /* Ceiling clamp on 32 GiB workstation -> 1536 MiB default max_cap */
+    qi_compute_ram_policy(32u * GiB, 24u * GiB, 0, 0, &p);
+    assert(p.base_budget_bytes == 1536u * MiB && p.effective_budget_bytes == 1536u * MiB);
+
+    /* Anti-LMK pressure fallback: 4 GB phone with only 400 MiB MemAvailable -> halves 512 -> 256 -> 128 MiB */
+    qi_compute_ram_policy(4u * GiB, 400u * MiB, 0, 0, &p);
+    assert(p.base_budget_bytes == 512u * MiB);
+    assert(p.effective_budget_bytes == 128u * MiB);
+    assert(p.max_slot_bytes == 64u * MiB);
+    assert(p.lmk_halvings == 2u && p.under_pressure);
+
+    /* Extreme LMK pressure: 4 GB phone with 40 MiB MemAvailable -> drops safely to 32 MiB floor */
+    qi_compute_ram_policy(4u * GiB, 40u * MiB, 0, 0, &p);
+    assert(p.effective_budget_bytes == 32u * MiB && p.under_pressure);
+
+    /* Live /proc/meminfo sanity check */
+    assert(qi_get_live_ram_policy(0, 0, &p) == 0);
+    assert(p.effective_budget_bytes >= 32u * MiB && p.effective_budget_bytes <= 1536u * MiB);
+
+    printf("[PASS] test_adaptive_ram_policy (4/6/8/12GB 1/8 table, floor/cap clamps, anti-LMK halving, live /proc/meminfo)\n");
+}
+
 int main(void) {
     printf("=== QI Test Suite ===\n");
     test_prompt_opcode64();
     test_tq1_0_microkernel();
     test_bare_metal_luts();
+    test_adaptive_ram_policy();
     test_gguf_to_tdb_and_pager();
     test_self_learning_db();
     printf("=== ALL TESTS PASSED ===\n");

@@ -1006,3 +1006,80 @@ int qi_read_proc_mem(qi_proc_mem_t *out) {
     fclose(fp);
     return 0;
 }
+
+/* ---- Adaptive 1/8 RAM Cache Policy & Android Anti-LMK Pressure Guard ---- */
+
+int qi_read_sys_meminfo(qi_sys_meminfo_t *out) {
+    if (!out) return -EINVAL;
+    memset(out, 0, sizeof(*out));
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (!fp) return -errno;
+
+    char line[256];
+    uint64_t mem_free_kb = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long long val = 0;
+        if (sscanf(line, "MemTotal: %llu kB", &val) == 1) {
+            out->mem_total_bytes = (uint64_t)val * 1024u;
+        } else if (sscanf(line, "MemAvailable: %llu kB", &val) == 1) {
+            out->mem_avail_bytes = (uint64_t)val * 1024u;
+        } else if (sscanf(line, "MemFree: %llu kB", &val) == 1) {
+            mem_free_kb = (uint64_t)val;
+        }
+    }
+    fclose(fp);
+    if (out->mem_avail_bytes == 0 && mem_free_kb > 0) {
+        out->mem_avail_bytes = mem_free_kb * 1024u;
+    }
+    return (out->mem_total_bytes > 0) ? 0 : -EIO;
+}
+
+void qi_compute_ram_policy(uint64_t mem_total_bytes,
+                           uint64_t mem_avail_bytes,
+                           uint64_t min_cap_bytes,
+                           uint64_t max_cap_bytes,
+                           qi_ram_policy_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    if (min_cap_bytes == 0) min_cap_bytes = QI_POLICY_DEFAULT_MIN_BYTES;
+    if (max_cap_bytes == 0) max_cap_bytes = QI_POLICY_DEFAULT_MAX_BYTES;
+    if (max_cap_bytes < min_cap_bytes) max_cap_bytes = min_cap_bytes;
+
+    uint64_t base = mem_total_bytes / 8u;
+    if (base < min_cap_bytes) base = min_cap_bytes;
+    if (base > max_cap_bytes) base = max_cap_bytes;
+
+    /* Anti-LMK guard: halve budget progressively when MemAvailable is tight */
+    uint64_t eff = base;
+    uint32_t halvings = 0;
+    if (mem_avail_bytes > 0) {
+        while (eff > min_cap_bytes && mem_avail_bytes < eff * 2u) {
+            uint64_t next = eff >> 1;
+            eff = (next < min_cap_bytes) ? min_cap_bytes : next;
+            halvings++;
+        }
+    }
+
+    /* Round down to 4 KB alignment for O_DIRECT */
+    eff &= ~(uint64_t)(QI_TDB_ALIGN - 1u);
+    uint64_t slot_cap = (eff >> 1) & ~(uint64_t)(QI_TDB_ALIGN - 1u);
+
+    out->base_budget_bytes      = base;
+    out->effective_budget_bytes = eff;
+    out->max_slot_bytes         = slot_cap;
+    out->min_cap_bytes          = min_cap_bytes;
+    out->max_cap_bytes          = max_cap_bytes;
+    out->lmk_halvings           = halvings;
+    out->under_pressure         = (halvings > 0) || (mem_avail_bytes > 0 && mem_avail_bytes < eff * 2u);
+}
+
+int qi_get_live_ram_policy(uint64_t min_cap_bytes,
+                           uint64_t max_cap_bytes,
+                           qi_ram_policy_t *out) {
+    qi_sys_meminfo_t mi;
+    int rc = qi_read_sys_meminfo(&mi);
+    if (rc != 0) return rc;
+    qi_compute_ram_policy(mi.mem_total_bytes, mi.mem_avail_bytes, min_cap_bytes, max_cap_bytes, out);
+    return 0;
+}
