@@ -4,7 +4,9 @@
  * Pure C11 + POSIX (pread, O_DIRECT, posix_fadvise, pthreads).
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "qi_tdb.h"
 
 #include <errno.h>
@@ -100,13 +102,13 @@ float qi_fp16_to_f32(uint16_t h) {
     return out;
 }
 
-static inline int qi_tq1_0_trit(uint8_t b, int n) {
+QI_FORCE_INLINE int qi_tq1_0_trit(uint8_t b, int n) {
     static const uint8_t pow3[6] = { 1, 3, 9, 27, 81, 243 };
     uint8_t q = (uint8_t)(b * pow3[n]);
     return (int)(((uint16_t)q * 3u) >> 8) - 1;
 }
 
-void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t *x, float *y, int64_t k) {
+void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t * QI_RESTRICT x, float * QI_RESTRICT y, int64_t k) {
     const int64_t nb = k / QI_QK_K;
     for (int64_t ib = 0; ib < nb; ++ib) {
         const qi_block_tq1_0_t *b = &x[ib];
@@ -134,7 +136,7 @@ void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t *x, float *y, int64_t k) {
     }
 }
 
-float qi_dot_tq1_0_f32(const qi_block_tq1_0_t *w, const float *x, int64_t k) {
+QI_HOT float qi_dot_tq1_0_f32(const qi_block_tq1_0_t * QI_RESTRICT w, const float * QI_RESTRICT x, int64_t k) {
     const int64_t nb = k / QI_QK_K;
     float total = 0.0f;
 
@@ -225,6 +227,13 @@ static int qi_pager_read_into_slot(qi_flash_pager_t *p, int slot_id, uint64_t en
 
 static void *qi_io_worker(void *arg) {
     qi_flash_pager_t *p = (qi_flash_pager_t *)arg;
+    /* Pin Flash-as-RAM I/O thread to top-down core #2 (distinct L2, never CPU 0/1) */
+    int cpus[2] = { -1, -1 };
+    qi_bm_pick_top_down_cpus(cpus, 2);
+    if (cpus[1] >= 0) {
+        (void)qi_bm_pin_current_thread(cpus[1]);
+    }
+
     pthread_mutex_lock(&p->mu);
     for (;;) {
         while (!p->has_req && !p->stop) {

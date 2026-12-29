@@ -8,7 +8,9 @@
  * conversion even for 6+ GB or 50+ GB GGUF files.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "../src/qi_tdb.h"
 
 #include <errno.h>

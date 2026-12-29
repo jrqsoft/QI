@@ -15,6 +15,7 @@
 #ifndef QI_PROMPT_H
 #define QI_PROMPT_H
 
+#include "qi_bare_metal.h"
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,17 +24,11 @@
 extern "C" {
 #endif
 
-#define QI_CACHE_ALIGN      64
+#define QI_CACHE_ALIGN      QI_CACHE_LINE
 #define QI_POS_SALT_COUNT   32
 #define QI_WORD_SALT_COUNT  32
 #define QI_MAX_INDEX_WORDS  64
 #define QI_DEFAULT_SEED     UINT64_C(0x51495F54494F5A41) /* "QI_TIOZA" */
-
-#if defined(__GNUC__) || defined(__clang__)
-#  define QI_PREFETCH_L2(addr) __builtin_prefetch((const void *)(addr), 0, 2)
-#else
-#  define QI_PREFETCH_L2(addr) ((void)0)
-#endif
 
 /* 2816 bytes total (~2.75 KB) — fits comfortably inside ARM64/x86_64 L1d cache. */
 typedef struct {

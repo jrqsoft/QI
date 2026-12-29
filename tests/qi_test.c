@@ -12,7 +12,9 @@
  *      reopen, and DPO JSONL export.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "../src/qi_prompt.h"
 #include "../src/qi_tdb.h"
 

@@ -4,7 +4,9 @@
  * and Layer 2 (TiozaoDB Flash-as-RAM Weight Pager + TQ1_0 microkernel).
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "qi_prompt.h"
 #include "qi_tdb.h"
 

@@ -8,7 +8,9 @@
  *      /proc/self/status VmRSS and VmHWM to prove zero RAM bloat!
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "../src/qi_prompt.h"
 #include "../src/qi_tdb.h"
 
@@ -235,7 +237,17 @@ static void bench_flash_as_ram(void) {
 }
 
 int main(void) {
-    printf("=== QI (Queiroz Intelligence) — Honest Benchmark Suite ===\n\n");
+    int cpus[2] = { -1, -1 };
+    qi_bm_pick_top_down_cpus(cpus, 2);
+    if (cpus[0] >= 0) {
+        (void)qi_bm_pin_current_thread(cpus[0]);
+    }
+    int ncpu = qi_bm_online_cpus();
+    int os_res = qi_bm_os_reserved_cpus(ncpu);
+
+    printf("=== QI (Queiroz Intelligence) — Honest Benchmark Suite ===\n");
+    printf("    CPUs online: %d | OS reserved: [0..%d] | Compute pin: CPU %d | Flash-I/O pin: CPU %d\n\n",
+           ncpu, os_res > 0 ? os_res - 1 : 0, cpus[0], cpus[1]);
     bench_prompt_opcode();
     printf("\n");
     bench_learning_lookup();

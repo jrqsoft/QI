@@ -25,13 +25,13 @@ User Prompt
    │  • Native tdb_learn tool calling: the AI writes newly distilled contexts back to .tdbl
 ```
 
-## Measured Numbers (2026-12-29, honest C11 bench)
+## Measured Numbers (2026-12-29, honest C11 bench — `qi_bare_metal.h` active)
 
 | Layer | Workload | Measured Result |
 |---|---|---|
-| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2,000,000 iters, 2.75 KB L1d table | **179.46 ns/prompt** (1.19 ns/byte, 0.78 GiB/s) |
-| **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on disk | **1.64 µs/query** (bypasses 27B model) |
-| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params) streamed via `O_DIRECT` + ping-pong | **8.84 MiB peak `VmHWM`** (**115.8× less RAM**), **1.12 GiB/s**, `256/256` prefetch hits |
+| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d table | **111.48 ns/prompt** (0.74 ns/byte, **1.26 GiB/s**), **`0` push/pop** (verified via `objdump -d`) |
+| **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on disk | **1.48 µs/query** (bypasses 27B model) |
+| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), `O_DIRECT` + ping-pong, top-down pin (`CPU 3` compute / `CPU 2` I/O, `CPU 0..1` OS-reserved) | **8.88 MiB peak `VmHWM`** (**115.3× less RAM**), **1.18 GiB/s**, `256/256` prefetch hits |
 
 See [BENCHMARK.md](BENCHMARK.md) for the full verification report and honest physical limits (including Android UFS 3.1 / UFS 4.0 decode ceilings for a 6.16 GB model).
 

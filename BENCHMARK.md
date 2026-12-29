@@ -25,13 +25,16 @@ All 4 verification suites passed with zero compiler warnings:
 
 ---
 
-## 2. Measured Performance (`make bench`)
+## 2. Measured Performance (`make bench` + `objdump -d`)
+
+- **Top-down OS-safe pinning (`src/qi_bare_metal.h`):** 4 CPUs online → `CPU 0..1` reserved for OS/IRQ/UI, **Compute pinned to `CPU 3`**, **Flash-I/O pinned to `CPU 2`**.
+- **Assembly register audit (`objdump -d --disassemble=qi_prompt_opcode64 build/qi_prompt.o`):** **`0` `push` / `0` `pop`** instructions (pure caller-saved leaf function, zero stack-frame spill).
 
 | Benchmark | Measured Metric | Details |
 |---|---|---|
-| **Layer 0: `qi_prompt_opcode64`** | **179.46 ns / prompt** | 151 B prompt, 2,000,000 iters, **1.19 ns/byte**, **0.78 GiB/s**, 2,816 B table |
-| **Layer 1: TiozaoDB `.tdbl` exact hit** | **1.64 µs / query** | 5,000 records on disk — answers without waking the 27B model |
-| **Layer 2: TiozaoDB `.tdb` Flash-as-RAM** | **8.84 MiB peak `VmHWM`** | Streamed **1,024.00 MiB** (`5.09B TQ1_0` params) via `O_DIRECT` through fixed **8.00 MiB** ping-pong arena in **0.896 s** (**1.12 GiB/s**, `256/256` prefetch hits, **115.8× less RAM**) |
+| **Layer 0: `qi_prompt_opcode64`** | **111.48 ns / prompt** | 151 B prompt, 2M iters, **0.74 ns/byte**, **1.26 GiB/s**, 2,816 B L1d table, **`0` push/pop** |
+| **Layer 1: TiozaoDB `.tdbl` exact hit** | **1.48 µs / query** | 5,000 records on disk — answers without waking the 27B model |
+| **Layer 2: TiozaoDB `.tdb` Flash-as-RAM** | **8.88 MiB peak `VmHWM`** | Streamed **1,024.00 MiB** (`5.09B TQ1_0` params) via `O_DIRECT` through fixed **8.00 MiB** ping-pong arena in **0.846 s** (**1.18 GiB/s**, `256/256` prefetch hits, **115.3× less RAM**) |
 
 ---
 
