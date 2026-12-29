@@ -68,9 +68,27 @@ static void test_prompt_opcode64(void) {
     assert(s1.bag_op64 == s2.bag_op64);
     assert(s1.seq_op64 != s2.seq_op64);
     assert(s1.seq_op64 == qi_prompt_opcode64(&tbl, (const uint8_t *)p1, strlen(p1)));
-    assert(qi_prompt_word_overlap(&s1, &s2) == 6u);
+    /* "de" and "para" are filtered stopwords -> 4 meaningful words: enviar, 100, joao, maria */
+    assert(qi_prompt_word_overlap(&s1, &s2) == 4u);
 
-    printf("[PASS] test_prompt_opcode64 (2816 B L1d table, 12/12 distinct pairs, bag/seq verified)\n");
+    /* v0.3: ASCII case-folding on context word_ops while seq_op64 remains 100% case-sensitive */
+    qi_prompt_sig_t sc1, sc2;
+    const char *c1 = "rodar arm64";
+    const char *c2 = "rodar ARM64";
+    qi_prompt_analyze(&tbl, (const uint8_t *)c1, strlen(c1), &sc1);
+    qi_prompt_analyze(&tbl, (const uint8_t *)c2, strlen(c2), &sc2);
+    assert(sc1.seq_op64 != sc2.seq_op64);
+    assert(qi_prompt_word_overlap(&sc1, &sc2) == 2u);
+
+    /* v0.3: Stopwords ("como","o","do","de","que","da") must produce ZERO false overlap */
+    qi_prompt_sig_t sw1, sw2;
+    const char *w1 = "Como o QI faz streaming do disco?";
+    const char *w2 = "De que forma o TiozaoDB le da flash?";
+    qi_prompt_analyze(&tbl, (const uint8_t *)w1, strlen(w1), &sw1);
+    qi_prompt_analyze(&tbl, (const uint8_t *)w2, strlen(w2), &sw2);
+    assert(qi_prompt_word_overlap(&sw1, &sw2) == 0u);
+
+    printf("[PASS] test_prompt_opcode64 (2816 B L1d table, 12/12 distinct pairs, bag/seq + v0.3 stopword/case-fold verified)\n");
 }
 
 static void test_tq1_0_microkernel(void) {
@@ -466,6 +484,141 @@ static void test_audio_hook(void) {
     printf("[PASS] test_audio_hook (zero-copy ptr verified, 3 sentences, 16B QIAU wire header, 1-cycle sign-bit flip)\n");
 }
 
+#include "../src/qi_vault.h"
+#include <dirent.h>
+
+static void rm_rf_dir(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    char p[768];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
+        unlink(p);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+static void test_vault_transactional(void) {
+    char vdir[512];
+    snprintf(vdir, sizeof(vdir), "%s/qi_test_vault_v03", qi_tmp_dir());
+    rm_rf_dir(vdir);
+
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+
+    /* Open with small 512-byte rollover cap to force multi-segment numeric rollover */
+    qi_vault_t *v = NULL;
+    assert(qi_vault_open(vdir, &tbl, 512u, &v) == 0);
+
+    uint32_t pos = 0, cur = 0, committed = 0;
+    const char *pa = "Qual o motor do QI?";
+    const char *pb = "O que e ESP32?";
+    const char *pc = "Qual o limite de arquivo no FAT32?";
+
+    /* 1. Stage A & B in quarantine (main vault must stay completely untouched) */
+    assert(qi_vault_stage(v, QI_VERDICT_CERTA, 10, pa, "TiozaoDB Flash-as-RAM.", "", &pos) == 0);
+    assert(pos == 1u);
+    assert(qi_vault_stage(v, QI_VERDICT_CERTA, 10, pb, "Microcontrolador 32 bits dual-core.", "", &pos) == 0);
+    assert(pos == 2u);
+
+    qi_prompt_sig_t sa, sb, sc;
+    qi_prompt_analyze(&tbl, (const uint8_t *)pa, strlen(pa), &sa);
+    qi_prompt_analyze(&tbl, (const uint8_t *)pb, strlen(pb), &sb);
+    qi_prompt_analyze(&tbl, (const uint8_t *)pc, strlen(pc), &sc);
+
+    qi_learn_hit_t hit;
+    /* Visible in staging, invisible in committed-only */
+    assert(qi_vault_lookup_exact(v, &sa, true, &hit) == 1);
+    assert(strstr(hit.response, "TiozaoDB") != NULL);
+    qi_learn_hit_free(&hit);
+    assert(qi_vault_lookup_exact(v, &sa, false, &hit) == 0);
+
+    /* 2. UNDO -> B disappears; REDO -> B comes back */
+    assert(qi_vault_undo(v, &cur) == 0 && cur == 1u);
+    assert(qi_vault_lookup_exact(v, &sb, true, &hit) == 0);
+    assert(qi_vault_lookup_exact(v, &sa, true, &hit) == 1);
+    qi_learn_hit_free(&hit);
+
+    assert(qi_vault_redo(v, &cur) == 0 && cur == 2u);
+    assert(qi_vault_lookup_exact(v, &sb, true, &hit) == 1);
+    qi_learn_hit_free(&hit);
+
+    /* 3. UNDO then stage C -> truncates obsolete B redo tail */
+    assert(qi_vault_undo(v, &cur) == 0 && cur == 1u);
+    assert(qi_vault_stage(v, QI_VERDICT_CERTA, 10, pc, "4 GiB (uint32_t nativo).", "", &pos) == 0);
+    assert(pos == 2u);
+    assert(qi_vault_lookup_exact(v, &sb, true, &hit) == 0);
+    assert(qi_vault_lookup_exact(v, &sc, true, &hit) == 1);
+    qi_learn_hit_free(&hit);
+
+    /* 4. DISCARD -> wipes staging, main vault still 0 committed */
+    assert(qi_vault_discard(v) == 0);
+    qi_vault_status_t st;
+    qi_vault_get_status(v, &st);
+    assert(st.staging_cursor == 0u && st.staging_total == 0u && st.committed_records == 0u);
+
+    /* 5. Stage 20 CERTA lessons + 1 ERRADA override on #0, then COMMIT across multiple segments */
+    char pbuf[128], rbuf[128];
+    for (int i = 0; i < 20; ++i) {
+        snprintf(pbuf, sizeof(pbuf), "Pergunta de bancada numero %d no QI v0.3?", i);
+        snprintf(rbuf, sizeof(rbuf), "Resposta validada #%d guardada no segmento contiguo.", i);
+        assert(qi_vault_stage(v, QI_VERDICT_CERTA, 10, pbuf, rbuf, "", &pos) == 0);
+    }
+    /* Override #0 with ERRADA before commit */
+    snprintf(pbuf, sizeof(pbuf), "Pergunta de bancada numero %d no QI v0.3?", 0);
+    assert(qi_vault_stage(v, QI_VERDICT_ERRADA, -10, pbuf, "Resposta velha", "Corrigido!", &pos) == 0);
+
+    assert(qi_vault_commit(v, &committed) == 0);
+    assert(committed == 21u);
+
+    qi_vault_get_status(v, &st);
+    assert(st.committed_records == 21u);
+    assert(st.segment_count >= 3u); /* Must have rolled over into 3+ numeric timestamp .tdbl files */
+    assert(st.staging_total == 0u && st.staging_cursor == 0u);
+
+    /* 6. Close & reopen -> verify persistence + O(1) lookup across all segments + ERRADA override */
+    qi_vault_close(v);
+    assert(qi_vault_open(vdir, &tbl, 0, &v) == 0);
+
+    qi_prompt_sig_t sq;
+    snprintf(pbuf, sizeof(pbuf), "Pergunta de bancada numero %d no QI v0.3?", 0);
+    qi_prompt_analyze(&tbl, (const uint8_t *)pbuf, strlen(pbuf), &sq);
+    assert(qi_vault_lookup_exact(v, &sq, false, &hit) == 0); /* ERRADA must block exact hit */
+
+    for (int i = 1; i < 20; ++i) {
+        snprintf(pbuf, sizeof(pbuf), "Pergunta de bancada numero %d no QI v0.3?", i);
+        snprintf(rbuf, sizeof(rbuf), "Resposta validada #%d guardada no segmento contiguo.", i);
+        qi_prompt_analyze(&tbl, (const uint8_t *)pbuf, strlen(pbuf), &sq);
+        assert(qi_vault_lookup_exact(v, &sq, false, &hit) == 1);
+        assert(strcmp(hit.response, rbuf) == 0);
+        qi_learn_hit_free(&hit);
+    }
+    qi_vault_get_status(v, &st);
+    uint32_t segs_used = st.segment_count;
+    qi_vault_close(v);
+
+    /* 7. Flip 1 bit in qi_master.idx -> must fail with -EILSEQ */
+    char idx_path[600];
+    snprintf(idx_path, sizeof(idx_path), "%s/qi_master.idx", vdir);
+    FILE *fp = fopen(idx_path, "r+b");
+    assert(fp != NULL);
+    fseek(fp, (long)sizeof(qi_idx_hdr_t) + 12L, SEEK_SET);
+    int ch = fgetc(fp);
+    fseek(fp, (long)sizeof(qi_idx_hdr_t) + 12L, SEEK_SET);
+    fputc(ch ^ 1, fp);
+    fclose(fp);
+
+    qi_vault_t *v_bad = NULL;
+    assert(qi_vault_open(vdir, &tbl, 0, &v_bad) == -EILSEQ);
+
+    rm_rf_dir(vdir);
+    printf("[PASS] test_vault_transactional (quarantine undo/redo/discard, commit, %u rollover segments, O(1) lookup, 1-bit EILSEQ)\n",
+           segs_used);
+}
+
 int main(void) {
     printf("=== QI Test Suite ===\n");
     test_prompt_opcode64();
@@ -475,6 +628,7 @@ int main(void) {
     test_audio_hook();
     test_gguf_to_tdb_and_pager();
     test_self_learning_db();
+    test_vault_transactional();
     printf("=== ALL TESTS PASSED ===\n");
     return 0;
 }

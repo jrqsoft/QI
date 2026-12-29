@@ -4,6 +4,7 @@
  */
 
 #include "qi_prompt.h"
+#include <stdbool.h>
 #include <string.h>
 
 static uint64_t qi_splitmix64(uint64_t *state) {
@@ -36,6 +37,35 @@ void qi_l1_table_init(qi_l1_table_t *tbl, uint64_t seed) {
     }
 }
 
+static bool qi_is_stopword(const uint8_t *w, size_t len) {
+    if (len == 0 || len > 6) {
+        return false;
+    }
+    static const char *const kStopwords[] = {
+        /* PT */
+        "a", "o", "e", "as", "os", "de", "do", "da", "dos", "das",
+        "em", "no", "na", "nos", "nas", "um", "uma", "uns", "umas",
+        "por", "para", "com", "sem", "que", "como", "qual", "quais",
+        "quem", "onde", "quando", "se", "ou", "mas", "eu", "tu",
+        "ele", "ela", "voce", "voces", "meu", "minha", "seu", "sua",
+        "este", "esta", "isso", "isto", "esse", "essa", "ao", "aos",
+        "pelo", "pela", "pra", "pro", "nao", "sim", "eh", "foi",
+        "sao", "ser", "ter", "tem", "mais", "muito", "bem",
+        /* EN */
+        "the", "and", "for", "with", "that", "this", "from", "are",
+        "was", "were", "is", "in", "on", "at", "to", "of", "by",
+        "an", "or", "be", "it", "how", "what", "when", "where",
+        "who", "why", "can", "does", "did", "not", "you", "your"
+    };
+    for (size_t i = 0; i < sizeof(kStopwords) / sizeof(kStopwords[0]); ++i) {
+        const char *sw = kStopwords[i];
+        if (strlen(sw) == len && memcmp(w, sw, len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static inline void qi_push_unique_word(qi_prompt_sig_t *out, uint64_t wop) {
     if (out->word_op_count >= QI_MAX_INDEX_WORDS) {
         return;
@@ -52,11 +82,13 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
                        const uint8_t *msg,
                        size_t len,
                        qi_prompt_sig_t *out) {
-    uint64_t bag_acc  = 0;
-    uint64_t seq_acc  = 0;
-    uint64_t word_acc = 0;
-    size_t   wpos     = 0;
-    size_t   widx     = 0;
+    uint64_t bag_acc      = 0;
+    uint64_t seq_acc      = 0;
+    uint64_t word_acc     = 0;
+    uint64_t ctx_word_acc = 0;
+    uint8_t  wbuf[8];
+    size_t   wpos         = 0;
+    size_t   widx         = 0;
 
     out->seq_op64      = 0;
     out->bag_op64      = 0;
@@ -81,8 +113,11 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
             if (word_acc != 0) {
                 bag_acc += word_acc;
                 seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
-                qi_push_unique_word(out, word_acc);
+                if (!qi_is_stopword(wbuf, wpos)) {
+                    qi_push_unique_word(out, ctx_word_acc);
+                }
                 word_acc = 0;
+                ctx_word_acc = 0;
                 wpos = 0;
                 widx++;
             }
@@ -94,8 +129,11 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
             if (word_acc != 0) {
                 bag_acc += word_acc;
                 seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
-                qi_push_unique_word(out, word_acc);
+                if (!qi_is_stopword(wbuf, wpos)) {
+                    qi_push_unique_word(out, ctx_word_acc);
+                }
                 word_acc = 0;
+                ctx_word_acc = 0;
                 wpos = 0;
                 widx++;
             }
@@ -109,15 +147,26 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
         /*
          * Core non-commutative accumulator: ADD + XOR with positional salt.
          * Zero mul, zero bit-rotation, zero subtraction.
+         * Exact `word_acc` drives seq_op64/bag_op64; ASCII-folded `ctx_word_acc`
+         * drives context word_ops[] so "ARM64" and "arm64" match in recall.
          */
-        word_acc = (word_acc + tbl->lut[c]) ^ tbl->pos_salt[wpos & (QI_POS_SALT_COUNT - 1u)];
+        uint64_t ps = tbl->pos_salt[wpos & (QI_POS_SALT_COUNT - 1u)];
+        word_acc = (word_acc + tbl->lut[c]) ^ ps;
+
+        uint8_t cl = (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32u) : c;
+        ctx_word_acc = (ctx_word_acc + tbl->lut[cl]) ^ ps;
+        if (wpos < sizeof(wbuf)) {
+            wbuf[wpos] = cl;
+        }
         wpos++;
     }
 
     if (word_acc != 0) {
         bag_acc += word_acc;
         seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
-        qi_push_unique_word(out, word_acc);
+        if (!qi_is_stopword(wbuf, wpos)) {
+            qi_push_unique_word(out, ctx_word_acc);
+        }
         widx++;
     }
 

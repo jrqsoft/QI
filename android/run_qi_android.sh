@@ -61,15 +61,21 @@ case "${1:-help}" in
       --port 8080
     ;;
   *)
-    echo "QI — Queiroz Intelligence (Android ARM64)"
+    echo "QI — Queiroz Intelligence (Android ARM64 v0.3)"
     echo "Commands:"
     echo "  $0 policy                                 # Show live 1/8 RAM ceiling & anti-LMK status"
-    echo "  $0 test                                   # Run all 6 C11 tests on Android"
+    echo "  $0 test                                   # Run all C11 tests on Android"
     echo "  $0 bench                                  # Run real VmRSS/VmHWM Flash-as-RAM bench"
     echo "  $0 convert <model.gguf> <model.tdb>       # Convert GGUF -> 4KB-aligned TiozaoDB"
     echo "  $0 serve <loyal-6gb.gguf> [ctx] [threads] # Start Loyal 6GB (1/8 adaptive RAM + anti-LMK)"
     echo "  ${DIR}/qi opcode \"Voce vai?\"              # Run 0-stp/ldp ARM64 prompt opcode64"
-    echo "  ${DIR}/qi learn mem.tdbl CERTA ...        # Record validated knowledge"
-    echo "  ${DIR}/qi query mem.tdbl \"...\"            # Instant microsecond lookup"
+    echo "  ${DIR}/qi vault-stage  ./vault CERTA ...  # Stage in quarantine cache (undo/redo safe)"
+    echo "  ${DIR}/qi vault-undo   ./vault            # Step back / unlearn staged item"
+    echo "  ${DIR}/qi vault-redo   ./vault            # Step forward in staging cache"
+    echo "  ${DIR}/qi vault-commit ./vault            # Promote validated cache to <4GiB segments + O(1) idx"
+    echo "  ${DIR}/qi vault-query  ./vault \"...\"      # Sub-2us O(1) lookup + audio hook"
+    echo "  ${DIR}/qi vault-status ./vault            # Inspect segments, O(1) hash & staging cursor"
+    echo "  ${DIR}/qi learn mem.tdbl CERTA ...        # Legacy v0.2 single-file append"
+    echo "  ${DIR}/qi query mem.tdbl \"...\"            # Legacy v0.2 lookup"
     ;;
 esac

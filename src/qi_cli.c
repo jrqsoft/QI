@@ -10,6 +10,7 @@
 #include "qi_audio_hook.h"
 #include "qi_prompt.h"
 #include "qi_tdb.h"
+#include "qi_vault.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,15 +24,25 @@ static uint64_t now_ns(void) {
 }
 
 static void print_usage(const char *prog) {
-    printf("QI — Queiroz Intelligence (Flash-as-RAM + Self-Learning TiozaoDB)\n\n"
+    printf("QI — Queiroz Intelligence (Flash-as-RAM + Self-Learning TiozaoDB v0.3)\n\n"
            "Commands:\n"
+           "  %s policy\n"
            "  %s opcode <prompt>\n"
            "  %s info <model.tdb>\n"
            "  %s stream-bench <model.tdb> [slot_mb]\n"
            "  %s learn <db.tdbl> <CERTA|ERRADA|CONTEXTO> <prompt> <response> [correction]\n"
            "  %s query <db.tdbl> <prompt>\n"
-           "  %s dpo-export <db.tdbl> <out.jsonl>\n",
-           prog, prog, prog, prog, prog, prog);
+           "  %s dpo-export <db.tdbl> <out.jsonl>\n\n"
+           "Transactional Flash Vault (v0.3 — Quarantine Cache + <4GiB Rollover + O(1) Index):\n"
+           "  %s vault-stage   <dir> <CERTA|ERRADA|CONTEXTO> <prompt> <response> [correction]\n"
+           "  %s vault-undo    <dir>\n"
+           "  %s vault-redo    <dir>\n"
+           "  %s vault-discard <dir>\n"
+           "  %s vault-commit  <dir>\n"
+           "  %s vault-query   <dir> <prompt> [--committed-only]\n"
+           "  %s vault-status  <dir>\n",
+           prog, prog, prog, prog, prog, prog, prog,
+           prog, prog, prog, prog, prog, prog, prog);
 }
 
 static int cmd_opcode(const char *prompt) {
@@ -309,6 +320,170 @@ static int cmd_policy(void) {
     return 0;
 }
 
+static int parse_verdict(const char *verdict_s, qi_verdict_t *out_v, int16_t *out_conf) {
+    if (strcmp(verdict_s, "CERTA") == 0)         { *out_v = QI_VERDICT_CERTA;    *out_conf = 10;  return 0; }
+    if (strcmp(verdict_s, "ERRADA") == 0)        { *out_v = QI_VERDICT_ERRADA;   *out_conf = -10; return 0; }
+    if (strcmp(verdict_s, "CONTEXTO") == 0)      { *out_v = QI_VERDICT_CONTEXTO; *out_conf = 5;   return 0; }
+    fprintf(stderr, "error: verdict must be CERTA, ERRADA, or CONTEXTO\n");
+    return -1;
+}
+
+static int cmd_vault_stage(const char *dir, const char *verdict_s,
+                           const char *prompt, const char *resp, const char *corr) {
+    qi_verdict_t v;
+    int16_t conf = 1;
+    if (parse_verdict(verdict_s, &v, &conf) != 0) return 1;
+
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_vault_t *vault = NULL;
+    int rc = qi_vault_open(dir, &tbl, 0, &vault);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_open('%s') failed (%d)\n", dir, rc);
+        return 1;
+    }
+
+    uint32_t pos = 0;
+    rc = qi_vault_stage(vault, v, conf, prompt, resp, corr ? corr : "", &pos);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_stage failed (%d)\n", rc);
+        qi_vault_close(vault);
+        return 1;
+    }
+
+    qi_vault_status_t st;
+    qi_vault_get_status(vault, &st);
+    printf("[QI Vault STAGE] Quarentena #%u/%u (%s) | banco principal intacto (%u commitados)\n",
+           st.staging_cursor, st.staging_total, verdict_s, st.committed_records);
+    qi_vault_close(vault);
+    return 0;
+}
+
+static int cmd_vault_step(const char *dir, int direction) {
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_vault_t *vault = NULL;
+    int rc = qi_vault_open(dir, &tbl, 0, &vault);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_open('%s') failed (%d)\n", dir, rc);
+        return 1;
+    }
+
+    uint32_t cur = 0;
+    if (direction < 0)      rc = qi_vault_undo(vault, &cur);
+    else if (direction > 0) rc = qi_vault_redo(vault, &cur);
+    else                    rc = qi_vault_discard(vault);
+
+    qi_vault_status_t st;
+    qi_vault_get_status(vault, &st);
+    if (rc != 0) {
+        fprintf(stderr, "error: vault staging op failed (%d)\n", rc);
+        qi_vault_close(vault);
+        return 1;
+    }
+    if (direction < 0)      printf("[QI Vault UNDO] Cursor voltou para %u/%u\n", st.staging_cursor, st.staging_total);
+    else if (direction > 0) printf("[QI Vault REDO] Cursor avancou para %u/%u\n", st.staging_cursor, st.staging_total);
+    else                    printf("[QI Vault DISCARD] Cache de quarentena limpo (0/0). Banco principal intacto (%u).\n", st.committed_records);
+    qi_vault_close(vault);
+    return 0;
+}
+
+static int cmd_vault_commit(const char *dir) {
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_vault_t *vault = NULL;
+    int rc = qi_vault_open(dir, &tbl, 0, &vault);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_open('%s') failed (%d)\n", dir, rc);
+        return 1;
+    }
+
+    uint32_t committed = 0;
+    rc = qi_vault_commit(vault, &committed);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_commit failed (%d)\n", rc);
+        qi_vault_close(vault);
+        return 1;
+    }
+
+    qi_vault_status_t st;
+    qi_vault_get_status(vault, &st);
+    printf("[QI Vault COMMIT] %u registro(s) promovido(s) ao banco principal!\n", committed);
+    printf("  total_commitados : %u | segmentos (<4GiB): %u | ativo: %s (%.2f KiB)\n",
+           st.committed_records, st.segment_count,
+           st.active_seg_name[0] ? st.active_seg_name : "(nenhum)",
+           (double)st.active_seg_bytes / 1024.0);
+    printf("  indice O(1)      : %u slots x 16 B (%.2f KiB)\n",
+           st.hash_capacity, (double)st.hash_capacity * 16.0 / 1024.0);
+    qi_vault_close(vault);
+    return 0;
+}
+
+static int cmd_vault_query(const char *dir, const char *prompt, bool include_staging) {
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_vault_t *vault = NULL;
+    int rc = qi_vault_open(dir, &tbl, 0, &vault);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_open('%s') failed (%d)\n", dir, rc);
+        return 1;
+    }
+
+    uint64_t t0 = now_ns();
+    qi_prompt_sig_t sig;
+    qi_prompt_analyze(&tbl, (const uint8_t *)prompt, strlen(prompt), &sig);
+
+    qi_learn_hit_t hit;
+    int found = qi_vault_lookup_exact(vault, &sig, include_staging, &hit);
+    uint64_t dt_ns = now_ns() - t0;
+
+    if (found == 1) {
+        printf("[VAULT HIT O(1) em %.2f us — 27B nem acordou!]\n", (double)dt_ns / 1000.0);
+        printf("  seq_op64 : 0x%016llx (reg #%u, CERTA)\n",
+               (unsigned long long)sig.seq_op64, hit.record_id);
+        printf("  resposta : %s\n", hit.response);
+        (void)qi_audio_emit_sentences(hit.response, strlen(hit.response),
+                                      sig.seq_op64, QI_AUDIO_FLAG_CACHE_HIT);
+        qi_learn_hit_free(&hit);
+        qi_vault_close(vault);
+        return 0;
+    }
+
+    printf("[VAULT MISS em %.2f us] seq_op64=0x%016llx (staging=%s)\n",
+           (double)dt_ns / 1000.0, (unsigned long long)sig.seq_op64,
+           include_staging ? "ON" : "OFF");
+    qi_vault_close(vault);
+    return (found < 0) ? 1 : 0;
+}
+
+static int cmd_vault_status(const char *dir) {
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_vault_t *vault = NULL;
+    int rc = qi_vault_open(dir, &tbl, 0, &vault);
+    if (rc != 0) {
+        fprintf(stderr, "error: qi_vault_open('%s') failed (%d)\n", dir, rc);
+        return 1;
+    }
+
+    qi_vault_status_t st;
+    qi_vault_get_status(vault, &st);
+    printf("QI Transactional Flash Vault: %s\n", dir);
+    printf("  committed records : %u\n", st.committed_records);
+    printf("  segments (<4GiB)  : %u (rollover cap: %.2f MiB, ESP32/FAT32 uint32_t native)\n",
+           st.segment_count, (double)st.rollover_limit_bytes / (1024.0 * 1024.0));
+    printf("  active segment    : %s (%.2f KiB)\n",
+           st.active_seg_name[0] ? st.active_seg_name : "(none yet)",
+           (double)st.active_seg_bytes / 1024.0);
+    printf("  O(1) hash index   : %u slots x 16 B = %.2f KiB (4 slots / 64B cache line)\n",
+           st.hash_capacity, (double)st.hash_capacity * 16.0 / 1024.0);
+    printf("  quarantine cache  : cursor=%u / total=%u (undo=%u, redo=%u)\n",
+           st.staging_cursor, st.staging_total,
+           st.staging_cursor, st.staging_total - st.staging_cursor);
+    qi_vault_close(vault);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         print_usage(argv[0]);
@@ -335,6 +510,28 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "dpo-export") == 0 && argc >= 4) {
         return cmd_dpo_export(argv[2], argv[3]);
+    }
+    if (strcmp(argv[1], "vault-stage") == 0 && argc >= 6) {
+        return cmd_vault_stage(argv[2], argv[3], argv[4], argv[5], argc >= 7 ? argv[6] : NULL);
+    }
+    if (strcmp(argv[1], "vault-undo") == 0 && argc >= 3) {
+        return cmd_vault_step(argv[2], -1);
+    }
+    if (strcmp(argv[1], "vault-redo") == 0 && argc >= 3) {
+        return cmd_vault_step(argv[2], +1);
+    }
+    if (strcmp(argv[1], "vault-discard") == 0 && argc >= 3) {
+        return cmd_vault_step(argv[2], 0);
+    }
+    if (strcmp(argv[1], "vault-commit") == 0 && argc >= 3) {
+        return cmd_vault_commit(argv[2]);
+    }
+    if (strcmp(argv[1], "vault-query") == 0 && argc >= 4) {
+        bool inc_staging = !(argc >= 5 && strcmp(argv[4], "--committed-only") == 0);
+        return cmd_vault_query(argv[2], argv[3], inc_staging);
+    }
+    if (strcmp(argv[1], "vault-status") == 0 && argc >= 3) {
+        return cmd_vault_status(argv[2]);
     }
 
     print_usage(argv[0]);

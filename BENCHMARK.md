@@ -6,22 +6,43 @@
 
 ---
 
-## 1. Automated Verification (`make test`)
+## 1. Automated Verification (`make test` — 8/8 Suites Passing)
 
-All 4 verification suites passed with zero compiler warnings:
+All 8 verification suites passed with zero compiler warnings (`-Wall -Wextra -Werror`):
 
 1. **`test_prompt_opcode64`**:
    - Struct size verified: `sizeof(qi_l1_table_t) == 2816 B` (~2.75 KB, L1d-resident).
    - 12/12 adversarial pairs produced distinct `seq_op64` values (`Amor/Roma`, `amor/roma`, `Amor/amor`, `ovo/v`, `esse/""`, `Voce vai./?/!`, `Nao, espere!/Nao espere!`, `cafe/café`, `a mor/amor`, and swapped-word full prompts `Enviar 100 de Joao para Maria` vs `...Maria para Joao`).
-   - Verified `bag_op64` matches reordered words while `seq_op64` distinguishes exact order.
+   - v0.3 verified: PT/EN stopword filtering (`0` false overlap on `"Como o QI..."` vs `"De que forma..."`) and ASCII case-folding (`"arm64"` == `"ARM64"` in context `word_ops[]`, while `seq_op64` stays 100% case-sensitive).
 2. **`test_tq1_0_microkernel`**:
    - Verified exact 54-byte `qi_block_tq1_0_t` packing (256 trits per block, matching `LoyalAI/loyal-6gb`).
    - Verified `qi_dot_tq1_0_f32` == float reference (`1.64000 == 1.64000`).
-3. **`test_gguf_to_tdb_and_pager`**:
+3. **`test_bare_metal_luts`**:
+   - Verified 16 KB RoPE `TrigLut` (`max_err=8.34e-07 < 1.5e-6`), 128 KB × 2 FP16 `SiLU`/`Sigmoid` L2 LUTs, and 1.25 KB `TQ1_0` trit LUT.
+4. **`test_adaptive_ram_policy`**:
+   - Verified 1/8 RAM table (4 GB → 512 MiB, 6 GB → 768 MiB, 8 GB → 1 GiB, 12 GB → 1.5 GiB), floor/cap clamps, Android anti-LMK progressive halving, and live `/proc/meminfo`.
+5. **`test_audio_hook`**:
+   - Verified zero-copy pointer callback, sentence splitting, 16-byte `QIAU` binary wire header, and 1-cycle IEEE-754 half-table sign-bit flip.
+6. **`test_gguf_to_tdb_and_pager`**:
    - Converted a synthetic GGUF v3 file carrying `prism.hadamard.sign_mode = "explicit-post"` and out-of-order `TQ1_0` tensors into `.tdb`.
    - Verified forward-pass sorting (`token_embd -> blk.0 -> blk.1 -> output`), 4 KB alignment, `O_DIRECT` ping-pong streaming, FNV-1a tensor checksums, and **1-bit descriptor tamper rejection (`-EILSEQ`)**.
-4. **`test_self_learning_db`**:
+7. **`test_self_learning_db`**:
    - Verified persistence across close/reopen, instant `CERTA` exact hit, `ERRADA` override + antipattern retrieval, partial word-overlap `CONTEXTO` recall, and DPO JSONL (`chosen`/`rejected`) export.
+8. **`test_vault_transactional` (v0.3)**:
+   - Verified quarantine staging cache (`stage` → `undo` → `redo` → branch truncation → `discard` leaving main untouched), human-approved `commit`, automatic `< 4 GiB` contiguous numeric timestamp rollover (`11` segments tested), `ERRADA` override, persistence across reopen, O(1) `uint32_t` lookup across all segments, and **1-bit `qi_master.idx` FNV-1a tamper rejection (`-EILSEQ`)**.
+
+---
+
+## 1.5. v0.3 Transactional Flash Vault (`qi_vault`) — 50,000-Lesson O(1) Scale Benchmark
+
+| Committed Lessons (`N`) | Stage+Commit Time | Exact Hit (`pread`) | Exact Miss ($O(1)$ RAM) | Hash Index RAM (`16 B/slot`) | Process `VmRSS` |
+|---:|---:|---:|---:|---:|---:|
+| **100** | `8.7 ms` | `5.57 µs` | **`1.22 µs`** | `0.004 MiB` (`256` slots) | **`0.77 MiB`** |
+| **1,000** | `14.8 ms` | `2.58 µs` | **`1.20 µs`** | `0.03 MiB` (`2,048` slots) | **`0.94 MiB`** |
+| **10,000** | `106.6 ms` | `2.85 µs` | **`1.01 µs`** | `0.50 MiB` (`32,768` slots) | **`1.35 MiB`** |
+| **50,000** | `502.3 ms` | **`3.85 µs`** | **`1.21 µs`** | **`2.00 MiB`** (`131,072` slots) | **`2.85 MiB`** |
+
+Compared to v0.2 linear scan at `50,000` lessons (`54.48 µs` hit, `36.45 MiB` `VmRSS`), v0.3 `qi_vault` is **14.2× faster on exact hits**, **45× faster on misses (true $O(1)$)**, and uses **12.8× less RAM** while keeping every segment `< 4 GiB` (native `uint32_t` offset for 32-bit ESP32 & FAT32).
 
 ---
 

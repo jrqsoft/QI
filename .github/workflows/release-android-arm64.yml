@@ -49,7 +49,8 @@ jobs:
           ${CC_ARM} ${CFLAGS_ARM} -c src/qi_prompt.c -o build-android-arm64/qi_prompt.o
           ${CC_ARM} ${CFLAGS_ARM} -c src/qi_tdb.c -o build-android-arm64/qi_tdb.o
           ${CC_ARM} ${CFLAGS_ARM} -c src/qi_audio_hook.c -o build-android-arm64/qi_audio_hook.o
-          OBJS="build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o build-android-arm64/qi_audio_hook.o"
+          ${CC_ARM} ${CFLAGS_ARM} -c src/qi_vault.c -o build-android-arm64/qi_vault.o
+          OBJS="build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o build-android-arm64/qi_audio_hook.o build-android-arm64/qi_vault.o"
           ${CC_ARM} ${CFLAGS_ARM} ${OBJS} src/qi_cli.c -o build-android-arm64/qi -lm
           ${CC_ARM} ${CFLAGS_ARM} ${OBJS} tools/gguf2tdb.c -o build-android-arm64/gguf2tdb -lm
           ${CC_ARM} ${CFLAGS_ARM} ${OBJS} tests/qi_test.c -o build-android-arm64/qi_test -lm
