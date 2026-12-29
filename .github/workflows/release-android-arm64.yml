@@ -1,0 +1,83 @@
+name: Build & Release QI Android ARM64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1-android-arm64)'
+        required: true
+        default: 'v0.1-android-arm64'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout QI
+        uses: actions/checkout@v4
+
+      - name: Run host C11 tests & honest benchmark
+        run: |
+          make all
+          make test
+          make bench
+
+      - name: Install Ninja & Android NDK r28c
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_HOME}" "ndk;28.2.13676358"
+          echo "NDK=${ANDROID_HOME}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Cross-compile QI binaries for Android ARM64 & audit 0 stp/ldp
+        run: |
+          BIN="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_ARM="${BIN}/aarch64-linux-android30-clang"
+          OBJDUMP="${BIN}/llvm-objdump"
+          mkdir -p build-android-arm64
+          CFLAGS_ARM="-std=c11 -D_GNU_SOURCE -O3 -fomit-frame-pointer -march=armv8.2-a+dotprod+fp16 -Wall -Wextra -Werror"
+          ${CC_ARM} ${CFLAGS_ARM} -c src/qi_prompt.c -o build-android-arm64/qi_prompt.o
+          ${CC_ARM} ${CFLAGS_ARM} -c src/qi_tdb.c -o build-android-arm64/qi_tdb.o
+          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o src/qi_cli.c -o build-android-arm64/qi -lm
+          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o tools/gguf2tdb.c -o build-android-arm64/gguf2tdb -lm
+          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o tests/qi_test.c -o build-android-arm64/qi_test -lm
+          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o bench/qi_bench.c -o build-android-arm64/qi_bench -lm
+          CNT=$("${OBJDUMP}" -d --disassemble-symbols=qi_prompt_opcode64 build-android-arm64/qi_prompt.o | grep -E '\b(stp|ldp|bl)\b' | wc -l)
+          echo "ARM64 stp/ldp/bl count in qi_prompt_opcode64: ${CNT}"
+          test "${CNT}" -eq 0
+
+      - name: Build patched Loyal 6GB llama-server & llama-cli for Android ARM64
+        run: |
+          ANDROID_NDK="${NDK}" ./scripts/build_loyal_android.sh
+
+      - name: Package self-contained Android ARM64 release tarball
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          BIN="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          PKG="dist/qi-${TAG}"
+          mkdir -p "${PKG}"
+          cp build-android-arm64/qi build-android-arm64/gguf2tdb build-android-arm64/qi_test build-android-arm64/qi_bench "${PKG}/"
+          cp third_party/llama.cpp/build-qi/bin/llama-server third_party/llama.cpp/build-qi/bin/llama-cli "${PKG}/"
+          cp android/run_qi_android.sh tools/qi_agent.py "${PKG}/"
+          chmod +x "${PKG}"/*
+          "${BIN}/llvm-strip" "${PKG}/qi" "${PKG}/gguf2tdb" "${PKG}/qi_test" "${PKG}/qi_bench" "${PKG}/llama-server" "${PKG}/llama-cli"
+          (cd "${PKG}" && sha256sum qi gguf2tdb qi_test qi_bench llama-server llama-cli run_qi_android.sh qi_agent.py > SHA256SUMS.txt)
+          tar -czf "dist/qi-${TAG}.tar.gz" -C dist "qi-${TAG}"
+          sha256sum "dist/qi-${TAG}.tar.gz"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" \
+            --title "QI ${RELEASE_TAG} — Android ARM64 (TiozaoDB Flash-as-RAM + Loyal 6GB)" \
+            --notes "Self-contained Android ARM64 (\`arm64-v8a\`, API 30, \`armv8.2-a+dotprod+fp16\`, zero external \`.so\`) bundle with \`qi\`, \`gguf2tdb\`, \`qi_test\`, \`qi_bench\`, patched Loyal 6GB \`llama-server\` & \`llama-cli\`, \`run_qi_android.sh\`, and \`qi_agent.py\`." \
+            || gh release upload "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" --clobber

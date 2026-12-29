@@ -1,7 +1,14 @@
-# QI — Queiroz Intelligence
+<p align="center">
+  <img src="assets/qi-banner-flash.jpg" alt="QI — O QI é medido pelo tamanho do Flash" width="340" />
+  <img src="assets/qi-poster-diploma.jpg" alt="QI — Sem nuvem. Sem servidor. Só Flash e Cérebro." width="340" />
+</p>
 
-> **Flash-as-RAM. 64-bit Prompt Opcodes. Continuous Self-Learning in TiozaoDB.**
-> *Run 27B+ ternary models (`LoyalAI/loyal-6gb`) on ordinary Android phones without blowing RAM — and scale to larger/MoE models by plugging more blocks into the same 64-bit database.*
+<h1 align="center">QI — Queiroz Intelligence</h1>
+
+<p align="center">
+  <strong>O QI aqui é medido pelo tamanho do Flash. Sem nuvem. Sem servidor.</strong><br/>
+  <em>Flash-as-RAM · 64-bit Prompt Opcodes (0 push/pop) · Continuous Self-Learning in TiozaoDB · Android ARM64 Loyal 6GB (27B Ternary)</em>
+</p>
 
 ---
 
