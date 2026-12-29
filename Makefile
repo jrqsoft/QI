@@ -1,6 +1,6 @@
 CC      ?= cc
 CFLAGS  ?= -std=c11 -D_GNU_SOURCE -O3 -fomit-frame-pointer -Wall -Wextra -Werror -pthread
-LDFLAGS ?= -pthread
+LDFLAGS ?= -pthread -lm
 
 BUILD_DIR := build
 
@@ -14,10 +14,10 @@ all: $(BUILD_DIR)/qi $(BUILD_DIR)/gguf2tdb $(BUILD_DIR)/qi_test $(BUILD_DIR)/qi_
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/qi_prompt.o: src/qi_prompt.c src/qi_prompt.h src/qi_bare_metal.h | $(BUILD_DIR)
+$(BUILD_DIR)/qi_prompt.o: src/qi_prompt.c src/qi_prompt.h src/qi_bare_metal.h src/bare_metal_regs.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c src/qi_prompt.c -o $@
 
-$(BUILD_DIR)/qi_tdb.o: src/qi_tdb.c src/qi_tdb.h src/qi_prompt.h src/qi_bare_metal.h | $(BUILD_DIR)
+$(BUILD_DIR)/qi_tdb.o: src/qi_tdb.c src/qi_tdb.h src/qi_prompt.h src/qi_bare_metal.h src/bare_metal_regs.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c src/qi_tdb.c -o $@
 
 $(BUILD_DIR)/qi: $(LIB_OBJS) src/qi_cli.c | $(BUILD_DIR)

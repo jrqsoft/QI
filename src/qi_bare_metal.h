@@ -22,6 +22,7 @@
 #ifndef QI_BARE_METAL_H
 #define QI_BARE_METAL_H
 
+#include "bare_metal_regs.h"
 #include <stdalign.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,28 +33,22 @@
 #  include <unistd.h>
 #endif
 
-/* ---- Compiler bare-metal hints ---- */
+/* ---- Compiler bare-metal hints (backed by Lumina bare_metal.h) ---- */
 
-#define QI_CACHE_LINE 64
+#define QI_CACHE_LINE    64
+#define QI_FORCE_INLINE  BM_ALWAYS_INLINE
+#define QI_HOT           BM_HOT
+#define QI_NOINLINE      BM_NOINLINE
+#define QI_RESTRICT      BM_RESTRICT
+#define QI_LIKELY(x)     BM_LIKELY(x)
+#define QI_UNLIKELY(x)   BM_UNLIKELY(x)
+#define QI_PREFETCH_L1(p) BM_PREFETCH_R(p)
+#define QI_PREFETCH_W(p)  BM_PREFETCH_W(p)
 
 #if defined(__GNUC__) || defined(__clang__)
-#  define QI_FORCE_INLINE  static inline __attribute__((always_inline))
-#  define QI_HOT           __attribute__((hot))
-#  define QI_NOINLINE      __attribute__((noinline))
-#  define QI_RESTRICT      __restrict__
-#  define QI_LIKELY(x)     __builtin_expect(!!(x), 1)
-#  define QI_UNLIKELY(x)   __builtin_expect(!!(x), 0)
-#  define QI_PREFETCH_L1(p) __builtin_prefetch((const void *)(p), 0, 3)
 #  define QI_PREFETCH_L2(p) __builtin_prefetch((const void *)(p), 0, 2)
 #  define QI_COMPILER_BARRIER() __asm__ volatile("" ::: "memory")
 #else
-#  define QI_FORCE_INLINE  static inline
-#  define QI_HOT
-#  define QI_NOINLINE
-#  define QI_RESTRICT
-#  define QI_LIKELY(x)     (x)
-#  define QI_UNLIKELY(x)   (x)
-#  define QI_PREFETCH_L1(p) ((void)0)
 #  define QI_PREFETCH_L2(p) ((void)0)
 #  define QI_COMPILER_BARRIER() ((void)0)
 #endif

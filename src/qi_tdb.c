@@ -73,13 +73,13 @@ static int qi_write_full(int fd, const void *buf, size_t len) {
 
 /* ---- Native TQ1_0 (Loyal 6GB) C11 Microkernel ---- */
 
-float qi_fp16_to_f32(uint16_t h) {
+BM_ALWAYS_INLINE float qi_fp16_to_f32_inline(uint16_t h) {
     uint32_t sign = ((uint32_t)(h & 0x8000u)) << 16;
     uint32_t exp  = (h >> 10) & 0x1Fu;
     uint32_t mant = h & 0x03FFu;
     uint32_t f;
 
-    if (exp == 0) {
+    if (BM_UNLIKELY(exp == 0)) {
         if (mant == 0) {
             f = sign;
         } else {
@@ -91,7 +91,7 @@ float qi_fp16_to_f32(uint16_t h) {
             mant &= 0x03FFu;
             f = sign | (exp << 23) | (mant << 13);
         }
-    } else if (exp == 31) {
+    } else if (BM_UNLIKELY(exp == 31)) {
         f = sign | 0x7F800000u | (mant << 13);
     } else {
         f = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
@@ -102,18 +102,28 @@ float qi_fp16_to_f32(uint16_t h) {
     return out;
 }
 
-QI_FORCE_INLINE int qi_tq1_0_trit(uint8_t b, int n) {
+float qi_fp16_to_f32(uint16_t h) {
+    return qi_fp16_to_f32_inline(h);
+}
+
+BM_ALWAYS_INLINE int qi_tq1_0_trit(uint8_t b, int n) {
     static const uint8_t pow3[6] = { 1, 3, 9, 27, 81, 243 };
     uint8_t q = (uint8_t)(b * pow3[n]);
     return (int)(((uint16_t)q * 3u) >> 8) - 1;
 }
 
-void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t * QI_RESTRICT x, float * QI_RESTRICT y, int64_t k) {
+BM_HOT void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t * BM_RESTRICT x,
+                                    float * BM_RESTRICT y,
+                                    int64_t k) {
     const int64_t nb = k / QI_QK_K;
     for (int64_t ib = 0; ib < nb; ++ib) {
-        const qi_block_tq1_0_t *b = &x[ib];
-        const float d = qi_fp16_to_f32(b->d);
-        float *dst = y + ib * QI_QK_K;
+        if (BM_LIKELY(ib + 1 < nb)) {
+            BM_PREFETCH_R(&x[ib + 1]);
+            BM_PREFETCH_W(y + (ib + 1) * QI_QK_K);
+        }
+        const qi_block_tq1_0_t * BM_RESTRICT b = &x[ib];
+        const float d = qi_fp16_to_f32_inline(b->d);
+        float * BM_RESTRICT dst = y + ib * QI_QK_K;
 
         /* First 160 trits: 5 trits/byte across qs[0..31] */
         for (int n = 0; n < 5; ++n) {
@@ -136,37 +146,46 @@ void qi_dequantize_row_tq1_0(const qi_block_tq1_0_t * QI_RESTRICT x, float * QI_
     }
 }
 
-QI_HOT float qi_dot_tq1_0_f32(const qi_block_tq1_0_t * QI_RESTRICT w, const float * QI_RESTRICT x, int64_t k) {
+/*
+ * Leaf TQ1_0 ternary dot-product kernel (Lumina bare_metal.h discipline):
+ *  - Zero BL/call inside inner loop (BM_ALWAYS_INLINE trit + fp16)
+ *  - Branchless ternary accumulate (auto-vectorizes to caller-saved SIMD regs)
+ *  - Explicit read prefetch of next 54B ternary block & 1KB activation slice
+ */
+BM_HOT float qi_dot_tq1_0_f32(const qi_block_tq1_0_t * BM_RESTRICT w,
+                              const float * BM_RESTRICT x,
+                              int64_t k) {
     const int64_t nb = k / QI_QK_K;
     float total = 0.0f;
 
     for (int64_t ib = 0; ib < nb; ++ib) {
-        const qi_block_tq1_0_t *b = &w[ib];
-        const float *xv = x + ib * QI_QK_K;
+        if (BM_LIKELY(ib + 1 < nb)) {
+            BM_PREFETCH_R(&w[ib + 1]);
+            BM_PREFETCH_R(x + (ib + 1) * QI_QK_K);
+        }
+        const qi_block_tq1_0_t * BM_RESTRICT b = &w[ib];
+        const float * BM_RESTRICT xv = x + ib * QI_QK_K;
         float acc = 0.0f;
 
         for (int n = 0; n < 5; ++n) {
+            const float * BM_RESTRICT xp = xv + n * 32;
             for (int l = 0; l < 32; ++l) {
-                int t = qi_tq1_0_trit(b->qs[l], n);
-                if (t > 0) acc += xv[n * 32 + l];
-                else if (t < 0) acc -= xv[n * 32 + l];
+                acc += (float)qi_tq1_0_trit(b->qs[l], n) * xp[l];
             }
         }
         for (int n = 0; n < 5; ++n) {
+            const float * BM_RESTRICT xp = xv + 160 + n * 16;
             for (int l = 0; l < 16; ++l) {
-                int t = qi_tq1_0_trit(b->qs[32 + l], n);
-                if (t > 0) acc += xv[160 + n * 16 + l];
-                else if (t < 0) acc -= xv[160 + n * 16 + l];
+                acc += (float)qi_tq1_0_trit(b->qs[32 + l], n) * xp[l];
             }
         }
         for (int n = 0; n < 4; ++n) {
+            const float * BM_RESTRICT xp = xv + 240 + n * 4;
             for (int l = 0; l < 4; ++l) {
-                int t = qi_tq1_0_trit(b->qh[l], n);
-                if (t > 0) acc += xv[240 + n * 4 + l];
-                else if (t < 0) acc -= xv[240 + n * 4 + l];
+                acc += (float)qi_tq1_0_trit(b->qh[l], n) * xp[l];
             }
         }
-        total += qi_fp16_to_f32(b->d) * acc;
+        total += qi_fp16_to_f32_inline(b->d) * acc;
     }
     return total;
 }

@@ -83,8 +83,11 @@ python3 tools/qi_agent.py --db qi_memory.tdbl --server http://127.0.0.1:8080
 
 ## Repository Layout
 
-- `src/qi_prompt.h`, `src/qi_prompt.c` — Layer 0 L1d-resident `qi_prompt_opcode64` (`ADD + XOR`, zero mul/rot/sub, full punctuation & UTF-8 weights)
-- `src/qi_tdb.h`, `src/qi_tdb.c` — TiozaoDB Weight Pager (`.tdb`, `O_DIRECT` + ping-pong), native `TQ1_0` microkernel, and Self-Learning Store (`.tdbl`)
+- `src/bare_metal_regs.h` — Lumina ARM64 AAPCS64 register & inline discipline (`BM_ALWAYS_INLINE`, `BM_HOT`, `BM_RESTRICT`, `BM_ALIGN64`, `BM_PREFETCH_R/W`)
+- `src/bare_metal_luts.h` — Dual C11/C++17 precomputed L1/L2 LUTs (16 KB RoPE `TrigLut`, 128 KB × 2 FP16 `SiLU`/`Sigmoid` LUTs, 1.25 KB `TQ1_0` trit LUT — zero `libm` calls in hot loops)
+- `src/qi_bare_metal.h` — Top-down OS-safe CPU pinning (keeps CPU 0/1 free for OS/IRQ/UI) + `bare_metal_regs.h` bindings
+- `src/qi_prompt.h`, `src/qi_prompt.c` — Layer 0 L1d-resident `qi_prompt_opcode64` (`ADD + XOR`, `0` push/pop/call, full punctuation & UTF-8 weights)
+- `src/qi_tdb.h`, `src/qi_tdb.c` — TiozaoDB Weight Pager (`.tdb`, `O_DIRECT` + ping-pong), native `TQ1_0` leaf microkernel (`0` calls), and Self-Learning Store (`.tdbl`)
 - `src/qi_cli.c` — Unified `qi` CLI (`opcode`, `info`, `stream-bench`, `learn`, `query`, `dpo-export`)
 - `tools/gguf2tdb.c` — Zero-dependency C11 GGUF v2/v3 → `.tdb` streaming converter
 - `tools/qi_agent.py` — Stdlib-only interactive self-learning bridge for `Loyal 6GB` (`tdb_learn` tool calling)

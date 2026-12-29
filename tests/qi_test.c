@@ -299,10 +299,57 @@ static void test_self_learning_db(void) {
     printf("[PASS] test_self_learning_db (CERTA exact hit, ERRADA override+antipattern, CONTEXTO recall, DPO export)\n");
 }
 
+#include "../src/bare_metal_luts.h"
+
+static void test_bare_metal_luts(void) {
+    qi_bm_luts_t *luts = (qi_bm_luts_t *)malloc(sizeof(*luts));
+    assert(luts != NULL);
+    qi_bm_luts_init(luts);
+
+    /* 1. RoPE Sin/Cos LUT accuracy < 1.5e-6 rad across [-4*pi, +4*pi] */
+    float max_err = 0.0f;
+    for (int i = -1000; i <= 1000; ++i) {
+        float x = (float)i * 0.012345f;
+        float ls = 0.0f, lc = 0.0f;
+        qi_lut_sincos_f32(luts, x, &ls, &lc);
+        float es = fabsf(ls - sinf(x));
+        float ec = fabsf(lc - cosf(x));
+        if (es > max_err) max_err = es;
+        if (ec > max_err) max_err = ec;
+    }
+    assert(max_err < 1.5e-6f);
+
+    /* 2. FP16 SiLU & Sigmoid LUT accuracy (zero expf/div in hot loop) */
+    const float probes[] = { -3.0f, -1.0f, 0.0f, 1.0f, 2.5f };
+    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
+        uint16_t h = bm_f32_to_fp16_bits(probes[i]);
+        float x = bm_fp16_bits_to_f32(h);
+        float ref_sig  = 1.0f / (1.0f + expf(-x));
+        float ref_silu = x * ref_sig;
+        float got_sig  = bm_fp16_bits_to_f32(qi_lut_sigmoid_fp16(luts, h));
+        float got_silu = bm_fp16_bits_to_f32(qi_lut_silu_fp16(luts, h));
+        assert(fabsf(got_sig  - ref_sig)  < 2e-3f);
+        assert(fabsf(got_silu - ref_silu) < 4e-3f);
+    }
+
+    /* 3. TQ1_0 1.25 KB L1D byte-to-5-trits LUT check */
+    for (int b = 0; b < 256; ++b) {
+        for (int n = 0; n < 5; ++n) {
+            int8_t t = luts->tq1_trits[b][n];
+            assert(t == -1 || t == 0 || t == 1);
+        }
+    }
+
+    free(luts);
+    printf("[PASS] test_bare_metal_luts (TrigLut max_err=%.2e < 1.5e-6, FP16 SiLU/Sigmoid L2 LUTs, 1.25KB TQ1_0 LUT)\n",
+           max_err);
+}
+
 int main(void) {
     printf("=== QI Test Suite ===\n");
     test_prompt_opcode64();
     test_tq1_0_microkernel();
+    test_bare_metal_luts();
     test_gguf_to_tdb_and_pager();
     test_self_learning_db();
     printf("=== ALL TESTS PASSED ===\n");
