@@ -234,12 +234,34 @@ static const qi_idx_entry_t *v_ht_find(const qi_vault_t *v, uint64_t seq_op64) {
     return NULL;
 }
 
-static int v_save_index(const qi_vault_t *v) {
-    char path[600];
-    v_join(path, sizeof(path), v->dir, "qi_master.idx");
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+static int v_save_file_atomic(const char *dir, const char *filename,
+                              const void *hdr, size_t hdr_len,
+                              const void *body, size_t body_len) {
+    char tmp_path[640], dst_path[600];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/.%s.tmp.%ld", dir, filename, (long)getpid());
+    v_join(dst_path, sizeof(dst_path), dir, filename);
+
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -errno;
 
+    int rc = v_write_full(fd, hdr, hdr_len);
+    if (rc == 0 && body_len > 0) rc = v_write_full(fd, body, body_len);
+    if (rc == 0 && fsync(fd) < 0) rc = -errno;
+    close(fd);
+
+    if (rc != 0) {
+        unlink(tmp_path);
+        return rc;
+    }
+    if (rename(tmp_path, dst_path) < 0) {
+        rc = -errno;
+        unlink(tmp_path);
+        return rc;
+    }
+    return 0;
+}
+
+static int v_save_index(const qi_vault_t *v) {
     size_t tbl_bytes = (size_t)v->ht_cap * sizeof(qi_idx_entry_t);
     qi_idx_hdr_t hdr;
     memset(&hdr, 0, sizeof(hdr));
@@ -249,10 +271,7 @@ static int v_save_index(const qi_vault_t *v) {
     hdr.count      = v->ht_count;
     hdr.checksum64 = qi_fnv1a64(v->ht, tbl_bytes);
 
-    int rc = v_write_full(fd, &hdr, sizeof(hdr));
-    if (rc == 0 && tbl_bytes > 0) rc = v_write_full(fd, v->ht, tbl_bytes);
-    close(fd);
-    return rc;
+    return v_save_file_atomic(v->dir, "qi_master.idx", &hdr, sizeof(hdr), v->ht, tbl_bytes);
 }
 
 static int v_load_index(qi_vault_t *v) {
@@ -287,11 +306,6 @@ static int v_load_index(qi_vault_t *v) {
 /* ---- Manifest & Segment Management (< 4 GiB Rollover) ---- */
 
 static int v_save_manifest(const qi_vault_t *v) {
-    char path[600];
-    v_join(path, sizeof(path), v->dir, "qi_manifest.bin");
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) return -errno;
-
     qi_manifest_hdr_t hdr;
     memset(&hdr, 0, sizeof(hdr));
     memcpy(hdr.magic, QI_VAULT_MAN_MAGIC, 8);
@@ -300,12 +314,9 @@ static int v_save_manifest(const qi_vault_t *v) {
     hdr.committed_total = v->committed_total;
     hdr.rollover_limit  = v->rollover_limit;
 
-    int rc = v_write_full(fd, &hdr, sizeof(hdr));
-    if (rc == 0 && v->seg_count > 0) {
-        rc = v_write_full(fd, v->segments, (size_t)v->seg_count * sizeof(qi_seg_info_t));
-    }
-    close(fd);
-    return rc;
+    return v_save_file_atomic(v->dir, "qi_manifest.bin",
+                              &hdr, sizeof(hdr),
+                              v->segments, (size_t)v->seg_count * sizeof(qi_seg_info_t));
 }
 
 static int v_load_manifest(qi_vault_t *v) {

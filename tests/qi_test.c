@@ -88,7 +88,16 @@ static void test_prompt_opcode64(void) {
     qi_prompt_analyze(&tbl, (const uint8_t *)w2, strlen(w2), &sw2);
     assert(qi_prompt_word_overlap(&sw1, &sw2) == 0u);
 
-    printf("[PASS] test_prompt_opcode64 (2816 B L1d table, 12/12 distinct pairs, bag/seq + v0.3 stopword/case-fold verified)\n");
+    /* v0.3.1: Stopword-only short prompts fall back so context recall never dies */
+    qi_prompt_sig_t so1, so2;
+    const char *o1 = "O que e isso?";
+    const char *o2 = "O que e isso!";
+    qi_prompt_analyze(&tbl, (const uint8_t *)o1, strlen(o1), &so1);
+    qi_prompt_analyze(&tbl, (const uint8_t *)o2, strlen(o2), &so2);
+    assert(so1.seq_op64 != so2.seq_op64);
+    assert(so1.word_op_count == 4u && qi_prompt_word_overlap(&so1, &so2) == 4u);
+
+    printf("[PASS] test_prompt_opcode64 (2816 B L1d table, 12/12 distinct pairs, bag/seq + v0.3.1 stopword/fallback/case-fold)\n");
 }
 
 static void test_tq1_0_microkernel(void) {
@@ -619,6 +628,78 @@ static void test_vault_transactional(void) {
            segs_used);
 }
 
+#include <sys/wait.h>
+
+static void test_vault_concurrency_atomic(void) {
+    char vdir[512];
+    snprintf(vdir, sizeof(vdir), "%s/qi_test_vault_conc_v031", qi_tmp_dir());
+    rm_rf_dir(vdir);
+
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+
+    /* Seed 200 committed records across rollover segments */
+    qi_vault_t *v = NULL;
+    assert(qi_vault_open(vdir, &tbl, 8192u, &v) == 0);
+    char pbuf[128], rbuf[128];
+    for (int i = 0; i < 200; ++i) {
+        snprintf(pbuf, sizeof(pbuf), "Registro base atomico #%d?", i);
+        snprintf(rbuf, sizeof(rbuf), "Valor integro atomico #%d.", i);
+        assert(qi_vault_stage(v, QI_VERDICT_CERTA, 10, pbuf, rbuf, "", NULL) == 0);
+    }
+    assert(qi_vault_commit(v, NULL) == 0);
+    qi_vault_close(v);
+
+    pid_t writer = fork();
+    assert(writer >= 0);
+    if (writer == 0) {
+        qi_l1_table_t wtbl;
+        qi_l1_table_init(&wtbl, QI_DEFAULT_SEED);
+        qi_vault_t *wv = NULL;
+        if (qi_vault_open(vdir, &wtbl, 8192u, &wv) != 0) _exit(1);
+        for (int r = 0; r < 25; ++r) {
+            for (int k = 0; k < 8; ++k) {
+                snprintf(pbuf, sizeof(pbuf), "Concorrente r%d k%d?", r, k);
+                snprintf(rbuf, sizeof(rbuf), "Payload r%d k%d", r, k);
+                if (qi_vault_stage(wv, QI_VERDICT_CERTA, 10, pbuf, rbuf, "", NULL) != 0) _exit(2);
+            }
+            if (qi_vault_undo(wv, NULL) != 0) _exit(3);
+            if (qi_vault_redo(wv, NULL) != 0) _exit(4);
+            if (qi_vault_commit(wv, NULL) != 0) _exit(5);
+            usleep(1000);
+        }
+        qi_vault_close(wv);
+        _exit(0);
+    }
+
+    int opens = 0, queries = 0, wstatus = 0;
+    while (waitpid(writer, &wstatus, WNOHANG) == 0) {
+        qi_vault_t *rv = NULL;
+        /* v0.3.1 atomic rename guarantee: ZERO -EINVAL / -EIO / -EILSEQ allowed! */
+        int rc = qi_vault_open(vdir, &tbl, 0, &rv);
+        assert(rc == 0);
+        opens++;
+
+        int idx = opens % 200;
+        snprintf(pbuf, sizeof(pbuf), "Registro base atomico #%d?", idx);
+        snprintf(rbuf, sizeof(rbuf), "Valor integro atomico #%d.", idx);
+        qi_prompt_sig_t sig;
+        qi_prompt_analyze(&tbl, (const uint8_t *)pbuf, strlen(pbuf), &sig);
+        qi_learn_hit_t hit;
+        assert(qi_vault_lookup_exact(rv, &sig, true, &hit) == 1);
+        assert(strcmp(hit.response, rbuf) == 0);
+        qi_learn_hit_free(&hit);
+        queries++;
+        qi_vault_close(rv);
+    }
+    assert(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    assert(opens > 0 && queries == opens);
+
+    rm_rf_dir(vdir);
+    printf("[PASS] test_vault_concurrency_atomic (%d concurrent open+queries during 25 atomic commits: 0 EINVAL, 0 EIO, 0 torn reads)\n",
+           opens);
+}
+
 int main(void) {
     printf("=== QI Test Suite ===\n");
     test_prompt_opcode64();
@@ -629,6 +710,7 @@ int main(void) {
     test_gguf_to_tdb_and_pager();
     test_self_learning_db();
     test_vault_transactional();
+    test_vault_concurrency_atomic();
     printf("=== ALL TESTS PASSED ===\n");
     return 0;
 }

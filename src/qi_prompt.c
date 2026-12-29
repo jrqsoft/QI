@@ -66,16 +66,16 @@ static bool qi_is_stopword(const uint8_t *w, size_t len) {
     return false;
 }
 
-static inline void qi_push_unique_word(qi_prompt_sig_t *out, uint64_t wop) {
-    if (out->word_op_count >= QI_MAX_INDEX_WORDS) {
+static inline void qi_push_unique_arr(uint64_t *arr, uint32_t *count, uint64_t wop) {
+    if (*count >= QI_MAX_INDEX_WORDS) {
         return;
     }
-    for (uint32_t i = 0; i < out->word_op_count; ++i) {
-        if (out->word_ops[i] == wop) {
+    for (uint32_t i = 0; i < *count; ++i) {
+        if (arr[i] == wop) {
             return;
         }
     }
-    out->word_ops[out->word_op_count++] = wop;
+    arr[(*count)++] = wop;
 }
 
 void qi_prompt_analyze(const qi_l1_table_t *tbl,
@@ -86,6 +86,8 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
     uint64_t seq_acc      = 0;
     uint64_t word_acc     = 0;
     uint64_t ctx_word_acc = 0;
+    uint64_t fb_ops[QI_MAX_INDEX_WORDS];
+    uint32_t fb_count     = 0;
     uint8_t  wbuf[8];
     size_t   wpos         = 0;
     size_t   widx         = 0;
@@ -114,7 +116,9 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
                 bag_acc += word_acc;
                 seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
                 if (!qi_is_stopword(wbuf, wpos)) {
-                    qi_push_unique_word(out, ctx_word_acc);
+                    qi_push_unique_arr(out->word_ops, &out->word_op_count, ctx_word_acc);
+                } else if (out->word_op_count == 0) {
+                    qi_push_unique_arr(fb_ops, &fb_count, ctx_word_acc);
                 }
                 word_acc = 0;
                 ctx_word_acc = 0;
@@ -130,7 +134,9 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
                 bag_acc += word_acc;
                 seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
                 if (!qi_is_stopword(wbuf, wpos)) {
-                    qi_push_unique_word(out, ctx_word_acc);
+                    qi_push_unique_arr(out->word_ops, &out->word_op_count, ctx_word_acc);
+                } else if (out->word_op_count == 0) {
+                    qi_push_unique_arr(fb_ops, &fb_count, ctx_word_acc);
                 }
                 word_acc = 0;
                 ctx_word_acc = 0;
@@ -165,9 +171,17 @@ void qi_prompt_analyze(const qi_l1_table_t *tbl,
         bag_acc += word_acc;
         seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
         if (!qi_is_stopword(wbuf, wpos)) {
-            qi_push_unique_word(out, ctx_word_acc);
+            qi_push_unique_arr(out->word_ops, &out->word_op_count, ctx_word_acc);
+        } else if (out->word_op_count == 0) {
+            qi_push_unique_arr(fb_ops, &fb_count, ctx_word_acc);
         }
         widx++;
+    }
+
+    /* v0.3.1: Fallback for stopword-only prompts (e.g. "O que e isso?") */
+    if (out->word_op_count == 0 && fb_count > 0) {
+        memcpy(out->word_ops, fb_ops, (size_t)fb_count * sizeof(uint64_t));
+        out->word_op_count = fb_count;
     }
 
     out->seq_op64   = seq_acc;

@@ -46,23 +46,22 @@ User Prompt
 | **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on UFS | **4.25 µs/query** (bypasses 27B completely) |
 | **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), **`O_DIRECT: YES`**, 8 MiB ping-pong | **13.91 MiB peak `VmHWM`** (**73.6× less RAM**), **2.04 GiB/s** (`0.490 s`), `256/256` prefetch hits |
 
-### v0.3 Transactional Vault (`qi_vault`) vs v0.2 Linear Scan — 50,000 Lessons (Pure CPU, Linux x86_64)
+### v0.3.1 Transactional Vault (`qi_vault`) — 50k & 1,000,000-Lesson Scale (Pure CPU, Linux x86_64)
 
-| Metric at **50,000 Committed Lessons** | v0.2 (`.tdbl` linear scan) | **v0.3 (`qi_vault` 16-byte O(1) Index)** | Speedup / Savings |
-|---|---:|---:|---:|
-| **Exact Hit (`pread` at `uint32_t offset32`)** | `54.48 µs` | **`3.85 µs`** (`2,000/2,000` hits) | **14.2× faster** |
-| **Exact Miss (pure RAM $O(1)$ probe)** | `~54 µs` | **`1.21 µs`** (flat `1.22 → 1.21 µs` from 100 to 50k!) | **45× faster (true O(1))** |
-| **Steady-State Process RAM (`VmRSS`)** | `36.45 MiB` | **`2.85 MiB`** (`131,072 × 16 B` = `2.00 MiB` idx) | **12.8× less RAM** |
+| Scale (`N` Committed Lessons) | `qi_master.idx` (`16 B/slot`, `<50%` load) | Exact HIT (`p50` / `p99`) | Exact MISS (`p50` / `p99`) | Vault `VmRSS` | Concurrency (`rename` atomic) |
+|---:|---|---:|---:|---:|---|
+| **50,000** *(vs v0.2 `54.48 µs` / `36.45 MiB`)* | `131,072` slots (`2.00 MiB`) | **`3.85 µs`** avg (**14.2× faster**) | **`1.21 µs`** avg (**45× faster**) | **`2.85 MiB`** (**12.8× less**) | Atomic `rename()` |
+| **1,000,000** *(ingested in `11.54 s`, `0` collisions)* | **`2,097,152` slots (`32.00 MiB`, `47.68%` load)** | **`2.80 µs` / `5.72 µs`** (`1.457` avg probes) | **`0.71 µs` / `1.08 µs`** (`2.327` avg probes) | **`~32.7 MiB`** *(+16 MiB transient rehash peak)* | **`11,730 / 11,730` OK (`0` EINVAL/EIO)** |
 
 ### Linux x86_64 Reference (4-core VM, `O_DIRECT: YES`)
 
 | Layer | Workload | Measured Result |
 |---|---|---|
 | **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2M iters, 2.75 KB L1d (`0 push/pop/call`) | **111.48–131.81 ns/prompt** (**1.07–1.26 GiB/s**) |
-| **Layer 1** (`TiozaoDB .tdbl` / `qi_vault`) | Exact `CERTA` hit (5,000 recs / 50,000 recs O(1)) | **1.40 µs** (5k) · **3.85 µs** (50k O(1), `2.85 MiB` RSS) |
+| **Layer 1** (`TiozaoDB .tdbl` / `qi_vault`) | Exact `CERTA` hit (`5k` / `50k` / `1,000,000` recs $O(1)$) | **1.40 µs** (5k) · **3.85 µs** (50k) · **`p50 2.80 µs` / `p99 5.72 µs`** (1M) |
 | **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), `O_DIRECT` + ping-pong | **8.88–8.90 MiB peak `VmHWM`** (**115× less RAM**), **0.93–1.18 GiB/s**, `256/256` prefetch hits |
 
-See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including real Poco screenshot `assets/poco-arm64-bench.jpg`) and [VERDICT-ANTIGRAVITY.md](VERDICT-ANTIGRAVITY.md) for the 50,000-lesson stress test & v0.3 audit results.
+See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including real Poco screenshot `assets/poco-arm64-bench.jpg`), [VERDICT-ANTIGRAVITY.md](VERDICT-ANTIGRAVITY.md) for the 50k audit, and [STRESS-1M-v0.3.md](STRESS-1M-v0.3.md) for the complete **1,000,000-lesson stress test, concurrency race proof & v0.3.1 fixes**.
 
 ---
 
@@ -72,7 +71,7 @@ See [BENCHMARK.md](BENCHMARK.md) for the full verification report (including rea
 # Build everything (C11, zero external dependencies, -Wall -Wextra -Werror)
 make all
 
-# Run full test suite (opcode collision checks, TQ1_0 dot-product, GGUF->TDB, tamper EILSEQ, learning DB)
+# Run full test suite (9 C11 suites: opcode collisions, TQ1_0, LUTs, 1/8 RAM, QIAU, GGUF->TDB, learning, vault rollover & atomic concurrency)
 make test
 
 # Run honest benchmark suite (measures real /proc/self/status VmRSS & VmHWM)
@@ -89,7 +88,7 @@ make bench
 
 ### Build or Run on Android ARM64 (Termux / `adb shell` — Zero External `.so`)
 
-The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`), `explicit-post` Hadamard patch, and **QI v0.2.1 Flash-as-RAM + Adaptive 1/8 RAM Policy (`qi-flash-stream.patch`)** are bundled under `runtime/loyal-6gb/`:
+The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`), `explicit-post` Hadamard patch, and **QI Flash-as-RAM + Adaptive 1/8 RAM Policy (`qi-flash-stream.patch`)** are bundled under `runtime/loyal-6gb/`:
 - **`QI_FLASH_STREAM=1`:** disables startup `MAP_POPULATE` (zero upfront boot allocation), prefetches the next weight tensor (`MADV_WILLNEED`) during compute, and immediately evicts interior pages of tensors beyond the budget (`MADV_DONTNEED` + `POSIX_FADV_DONTNEED`).
 - **`QI_CACHE_BUDGET_MB=auto` (Adaptive 1/8 RAM Ceiling + Anti-LMK Guard):** computes `clamp(MemTotal / 8, 32 MiB, 1536 MiB)` (**4 GB → 512 MiB**, **6 GB → 768 MiB**, **8 GB → 1 GiB**, **12 GB → 1.5 GiB**) as an **on-demand ceiling** (not upfront boot allocation). If Android `MemAvailable` drops under pressure (`MemAvailable < 2 × budget`), the ceiling **halves progressively down to 32 MiB** instead of letting LMK kill the process. Set `QI_CACHE_BUDGET_MB=0` for extreme zero-cache streaming.
 - **`QI_PIN_TOPDOWN=1`:** pins `ggml` worker threads top-down from `ncpu - 1` (Android Prime/Performance cores) while leaving `CPU 0..1` free for OS/IRQ/UI.
@@ -106,7 +105,7 @@ Using the Android ARM64 runner (`android/run_qi_android.sh`) directly on the pho
 
 ```sh
 ./run_qi_android.sh policy                       # Inspect live 1/8 RAM ceiling & anti-LMK status
-./run_qi_android.sh test                         # Run all 6 C11 suites on Android
+./run_qi_android.sh test                         # Run all 9 C11 suites on Android
 ./run_qi_android.sh bench                        # Measure real VmRSS/VmHWM on UFS flash
 ./run_qi_android.sh convert loyal-6gb.gguf loyal-6gb.tdb
 ./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch Loyal 6GB with QI_FLASH_STREAM=1 + 1/8 adaptive cap
