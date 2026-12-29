@@ -77,13 +77,14 @@ jobs:
           "${BIN}/llvm-strip" "${PKG}/qi" "${PKG}/gguf2tdb" "${PKG}/qi_test" "${PKG}/qi_bench" "${PKG}/llama-server" "${PKG}/llama-cli"
           (cd "${PKG}" && sha256sum qi gguf2tdb qi_test qi_bench llama-server llama-cli run_qi_android.sh qi_agent.py > SHA256SUMS.txt)
           tar -czf "dist/qi-${TAG}.tar.gz" -C dist "qi-${TAG}"
-          sha256sum "dist/qi-${TAG}.tar.gz"
+          (cd dist && zip -qr "qi-${TAG}.zip" "qi-${TAG}")
+          sha256sum "dist/qi-${TAG}.tar.gz" "dist/qi-${TAG}.zip"
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" \
+          gh release create "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" "dist/qi-${RELEASE_TAG}.zip" \
             --title "QI ${RELEASE_TAG} — Android ARM64 (TiozaoDB Flash-as-RAM + Loyal 6GB)" \
             --notes "Self-contained Android ARM64 (\`arm64-v8a\`, API 30, \`armv8.2-a+dotprod+fp16\`, zero external \`.so\`) bundle with \`qi\`, \`gguf2tdb\`, \`qi_test\`, \`qi_bench\`, patched Loyal 6GB \`llama-server\` & \`llama-cli\`, \`run_qi_android.sh\`, and \`qi_agent.py\`." \
-            || gh release upload "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" --clobber
+            || gh release upload "${RELEASE_TAG}" "dist/qi-${RELEASE_TAG}.tar.gz" "dist/qi-${RELEASE_TAG}.zip" --clobber

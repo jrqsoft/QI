@@ -54,15 +54,23 @@ static void bench_prompt_opcode(void) {
     (void)sink;
 }
 
+static const char *qi_tmp_dir(void) {
+    const char *env = getenv("TMPDIR");
+    if (env && env[0] && access(env, W_OK) == 0) return env;
+    if (access("/tmp", W_OK) == 0) return "/tmp";
+    return ".";
+}
+
 static void bench_learning_lookup(void) {
-    const char *path = "/tmp/qi_bench_learn.tdbl";
+    char path[512];
+    snprintf(path, sizeof(path), "%s/qi_bench_learn.tdbl", qi_tmp_dir());
     unlink(path);
 
     qi_l1_table_t tbl;
     qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
     qi_learn_db_t *db = NULL;
     if (qi_learn_open(path, &tbl, &db) != 0) {
-        fprintf(stderr, "bench_learning_lookup: open failed\n");
+        fprintf(stderr, "bench_learning_lookup: open failed (%s)\n", path);
         return;
     }
 
@@ -96,7 +104,8 @@ static void bench_learning_lookup(void) {
 }
 
 static void bench_flash_as_ram(void) {
-    const char *tdb_path = "/tmp/qi_bench_1gb.tdb";
+    char tdb_path[512];
+    snprintf(tdb_path, sizeof(tdb_path), "%s/qi_bench_1gb.tdb", qi_tmp_dir());
     unlink(tdb_path);
 
     /*

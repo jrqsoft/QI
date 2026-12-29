@@ -173,12 +173,23 @@ static void write_synthetic_gguf(const char *path) {
     fclose(fp);
 }
 
+static const char *qi_tmp_dir(void) {
+    const char *env = getenv("TMPDIR");
+    if (env && env[0] && access(env, W_OK) == 0) return env;
+    if (access("/tmp", W_OK) == 0) return "/tmp";
+    return ".";
+}
+
 static void test_gguf_to_tdb_and_pager(void) {
-    const char *gguf_path = "/tmp/qi_test_loyal.gguf";
-    const char *tdb_path  = "/tmp/qi_test_loyal.tdb";
+    const char *tmp = qi_tmp_dir();
+    char gguf_path[512], tdb_path[512], cmd[1200];
+    snprintf(gguf_path, sizeof(gguf_path), "%s/qi_test_loyal.gguf", tmp);
+    snprintf(tdb_path,  sizeof(tdb_path),  "%s/qi_test_loyal.tdb",  tmp);
     write_synthetic_gguf(gguf_path);
 
-    int rc = system("./build/gguf2tdb /tmp/qi_test_loyal.gguf /tmp/qi_test_loyal.tdb >/dev/null");
+    const char *conv = (access("./gguf2tdb", X_OK) == 0) ? "./gguf2tdb" : "./build/gguf2tdb";
+    snprintf(cmd, sizeof(cmd), "%s \"%s\" \"%s\" >/dev/null", conv, gguf_path, tdb_path);
+    int rc = system(cmd);
     assert(rc == 0);
 
     qi_flash_pager_t *p = NULL;
@@ -225,8 +236,10 @@ static void test_gguf_to_tdb_and_pager(void) {
 }
 
 static void test_self_learning_db(void) {
-    const char *db_path  = "/tmp/qi_test_learn.tdbl";
-    const char *dpo_path = "/tmp/qi_test_dpo.jsonl";
+    const char *tmp = qi_tmp_dir();
+    char db_path[512], dpo_path[512];
+    snprintf(db_path,  sizeof(db_path),  "%s/qi_test_learn.tdbl", tmp);
+    snprintf(dpo_path, sizeof(dpo_path), "%s/qi_test_dpo.jsonl",  tmp);
     unlink(db_path);
     unlink(dpo_path);
 

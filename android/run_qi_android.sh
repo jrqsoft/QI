@@ -5,6 +5,8 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 export LD_LIBRARY_PATH="${DIR}:${LD_LIBRARY_PATH:-}"
+export TMPDIR="${TMPDIR:-${DIR}}"
+cd "${DIR}"
 
 case "${1:-help}" in
   test)
