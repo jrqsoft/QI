@@ -48,10 +48,12 @@ jobs:
           CFLAGS_ARM="-std=c11 -D_GNU_SOURCE -O3 -fomit-frame-pointer -march=armv8.2-a+dotprod+fp16 -Wall -Wextra -Werror"
           ${CC_ARM} ${CFLAGS_ARM} -c src/qi_prompt.c -o build-android-arm64/qi_prompt.o
           ${CC_ARM} ${CFLAGS_ARM} -c src/qi_tdb.c -o build-android-arm64/qi_tdb.o
-          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o src/qi_cli.c -o build-android-arm64/qi -lm
-          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o tools/gguf2tdb.c -o build-android-arm64/gguf2tdb -lm
-          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o tests/qi_test.c -o build-android-arm64/qi_test -lm
-          ${CC_ARM} ${CFLAGS_ARM} build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o bench/qi_bench.c -o build-android-arm64/qi_bench -lm
+          ${CC_ARM} ${CFLAGS_ARM} -c src/qi_audio_hook.c -o build-android-arm64/qi_audio_hook.o
+          OBJS="build-android-arm64/qi_prompt.o build-android-arm64/qi_tdb.o build-android-arm64/qi_audio_hook.o"
+          ${CC_ARM} ${CFLAGS_ARM} ${OBJS} src/qi_cli.c -o build-android-arm64/qi -lm
+          ${CC_ARM} ${CFLAGS_ARM} ${OBJS} tools/gguf2tdb.c -o build-android-arm64/gguf2tdb -lm
+          ${CC_ARM} ${CFLAGS_ARM} ${OBJS} tests/qi_test.c -o build-android-arm64/qi_test -lm
+          ${CC_ARM} ${CFLAGS_ARM} ${OBJS} bench/qi_bench.c -o build-android-arm64/qi_bench -lm
           CNT=$("${OBJDUMP}" -d --disassemble-symbols=qi_prompt_opcode64 build-android-arm64/qi_prompt.o | grep -E '\b(stp|ldp|bl)\b' | wc -l)
           echo "ARM64 stp/ldp/bl count in qi_prompt_opcode64: ${CNT}"
           test "${CNT}" -eq 0

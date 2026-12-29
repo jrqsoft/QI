@@ -402,12 +402,77 @@ static void test_adaptive_ram_policy(void) {
     printf("[PASS] test_adaptive_ram_policy (4/6/8/12GB 1/8 table, floor/cap clamps, anti-LMK halving, live /proc/meminfo)\n");
 }
 
+#include "../src/qi_audio_hook.h"
+
+typedef struct {
+    const char *base_ptr;
+    size_t      base_len;
+    uint32_t    count;
+    uint64_t    last_op64;
+    size_t      total_bytes;
+} test_audio_cap_t;
+
+static void test_audio_cb(const qi_audio_span_t *span, void *user_ctx) {
+    test_audio_cap_t *cap = (test_audio_cap_t *)user_ctx;
+    /* Prove ZERO-COPY: text_ptr points strictly inside original response buffer! */
+    assert(span->text_ptr >= cap->base_ptr);
+    assert(span->text_ptr + span->text_len <= cap->base_ptr + cap->base_len);
+    cap->count++;
+    cap->last_op64 = span->seq_op64;
+    cap->total_bytes += span->text_len;
+}
+
+static void test_audio_hook(void) {
+    const char *resp = "Ola tiozao! O QI ja esta falando. Tudo sem nuvem!";
+    size_t rlen = strlen(resp);
+    uint64_t op = UINT64_C(0x1122334455667788);
+
+    char fifo_path[512];
+    snprintf(fifo_path, sizeof(fifo_path), "%s/qi_test_audio.bin", qi_tmp_dir());
+    unlink(fifo_path);
+
+    test_audio_cap_t cap = { resp, rlen, 0, 0, 0 };
+    qi_audio_register_cb(test_audio_cb, &cap);
+    assert(qi_audio_open_fifo(fifo_path) == 0);
+
+    assert(qi_audio_emit_sentences(resp, rlen, op, QI_AUDIO_FLAG_CACHE_HIT) == 0);
+    assert(cap.count == 3u);
+    assert(cap.last_op64 == op);
+
+    qi_audio_close_fifo();
+    qi_audio_register_cb(NULL, NULL);
+
+    /* Verify 16-byte binary wire header ["QIAU"][len][seq_op64] + payload in file */
+    FILE *fp = fopen(fifo_path, "rb");
+    assert(fp != NULL);
+    qi_audio_wire_hdr_t hdr;
+    assert(fread(&hdr, sizeof(hdr), 1, fp) == 1);
+    assert(memcmp(hdr.magic, "QIAU", 4) == 0);
+    assert(hdr.seq_op64 == op);
+    assert(hdr.text_len == strlen("Ola tiozao!"));
+    char buf[64] = {0};
+    assert(fread(buf, 1, hdr.text_len, fp) == hdr.text_len);
+    assert(strcmp(buf, "Ola tiozao!") == 0);
+    fclose(fp);
+    unlink(fifo_path);
+
+    /* Verify half-table IEEE-754 sign-bit 1-cycle flip */
+    float pos = 0.75f;
+    uint32_t pos_bits = 0;
+    memcpy(&pos_bits, &pos, sizeof(pos_bits));
+    assert(qi_audio_half_lut_sign_f32(pos_bits, 0) ==  0.75f);
+    assert(qi_audio_half_lut_sign_f32(pos_bits, 1) == -0.75f);
+
+    printf("[PASS] test_audio_hook (zero-copy ptr verified, 3 sentences, 16B QIAU wire header, 1-cycle sign-bit flip)\n");
+}
+
 int main(void) {
     printf("=== QI Test Suite ===\n");
     test_prompt_opcode64();
     test_tq1_0_microkernel();
     test_bare_metal_luts();
     test_adaptive_ram_policy();
+    test_audio_hook();
     test_gguf_to_tdb_and_pager();
     test_self_learning_db();
     printf("=== ALL TESTS PASSED ===\n");

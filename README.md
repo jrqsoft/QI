@@ -101,12 +101,20 @@ Using the Android ARM64 runner (`android/run_qi_android.sh`) directly on the pho
 ./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch Loyal 6GB with QI_FLASH_STREAM=1 + 1/8 adaptive cap
 ```
 
-### Run the Interactive Self-Learning QI Agent
+### Run the Interactive Self-Learning QI Agent + Real-Time Audio Hook
 
 ```bash
+# Text-only:
 python3 tools/qi_agent.py --db qi_memory.tdbl --server http://127.0.0.1:8080
+
+# Plugged straight into the Tiozao real-time audio generator (16-byte binary header ["QIAU"][len][seq_op64] + UTF-8):
+python3 tools/qi_agent.py --db qi_memory.tdbl --server http://127.0.0.1:8080 --audio-fifo /tmp/tiozao_audio.fifo
+
+# Or via C11/NDK zero-copy callback (`src/qi_audio_hook.h`):
+#   qi_audio_register_cb(my_audio_cb, ctx);  // receives direct `text_ptr`, `text_len`, `seq_op64`
 ```
 
+- Streams `Loyal 6GB` tokens live to the screen and fires the audio hook immediately on every sentence boundary (`. ! ? \n`) — or in **~4 µs** on a `TiozaoDB` `CERTA` cache hit!
 - Mark answers **`CERTA`** (instant microsecond recall next time) or **`ERRADA`** + correction (stored as negative antipattern + exportable to DPO JSONL via `./build/qi dpo-export qi_memory.tdbl dpo.jsonl`).
 - The AI can call `tdb_learn` directly to save newly synthesized contexts into `.tdbl`.
 

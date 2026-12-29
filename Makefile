@@ -4,8 +4,8 @@ LDFLAGS ?= -pthread -lm
 
 BUILD_DIR := build
 
-LIB_SRCS := src/qi_prompt.c src/qi_tdb.c
-LIB_OBJS := $(BUILD_DIR)/qi_prompt.o $(BUILD_DIR)/qi_tdb.o
+LIB_SRCS := src/qi_prompt.c src/qi_tdb.c src/qi_audio_hook.c
+LIB_OBJS := $(BUILD_DIR)/qi_prompt.o $(BUILD_DIR)/qi_tdb.o $(BUILD_DIR)/qi_audio_hook.o
 
 .PHONY: all test bench clean
 
@@ -19,6 +19,9 @@ $(BUILD_DIR)/qi_prompt.o: src/qi_prompt.c src/qi_prompt.h src/qi_bare_metal.h sr
 
 $(BUILD_DIR)/qi_tdb.o: src/qi_tdb.c src/qi_tdb.h src/qi_prompt.h src/qi_bare_metal.h src/bare_metal_regs.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c src/qi_tdb.c -o $@
+
+$(BUILD_DIR)/qi_audio_hook.o: src/qi_audio_hook.c src/qi_audio_hook.h src/bare_metal_regs.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c src/qi_audio_hook.c -o $@
 
 $(BUILD_DIR)/qi: $(LIB_OBJS) src/qi_cli.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(LIB_OBJS) src/qi_cli.c -o $@ $(LDFLAGS)

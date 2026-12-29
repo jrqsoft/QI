@@ -7,6 +7,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "qi_audio_hook.h"
 #include "qi_prompt.h"
 #include "qi_tdb.h"
 
@@ -232,6 +233,9 @@ static int cmd_query(const char *db_path, const char *prompt) {
         printf("  seq_op64 : 0x%016llx (reg #%u, CERTA)\n",
                (unsigned long long)sig.seq_op64, exact.record_id);
         printf("  resposta : %s\n", exact.response);
+        /* Zero-copy audio hook: hand exact response address directly to audio engine */
+        (void)qi_audio_emit_sentences(exact.response, strlen(exact.response),
+                                      sig.seq_op64, QI_AUDIO_FLAG_CACHE_HIT);
         qi_learn_hit_free(&exact);
         qi_learn_close(db);
         return 0;
