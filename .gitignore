@@ -1,4 +1,6 @@
 build/
+build-android-arm64/
+dist/
 third_party/
 *.tdb
 *.tdbl

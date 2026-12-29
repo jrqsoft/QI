@@ -63,12 +63,21 @@ CMAKE_ARGS=(
 
 if [[ -n "${ANDROID_NDK:-}" ]]; then
     API="${ANDROID_API:-30}"
-    echo "[QI] Configuring llama.cpp for Android ARM64 NDK (API ${API})..."
+    echo "[QI] Configuring llama.cpp for Android ARM64 NDK (API ${API}, static self-contained)..."
     CMAKE_ARGS+=(
+        -G Ninja
         -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK}/build/cmake/android.toolchain.cmake"
         -DANDROID_ABI=arm64-v8a
         -DANDROID_PLATFORM="android-${API}"
+        -DANDROID_STL=c++_static
+        -DBUILD_SHARED_LIBS=OFF
         -DGGML_OPENMP=OFF
+        -DGGML_LLAMAFILE=OFF
+        -DLLAMA_BUILD_TOOLS=ON
+        -DLLAMA_OPENSSL=OFF
+        -DLLAMA_CURL=OFF
+        -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16"
+        -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16"
     )
 elif [[ "$(uname -o 2>/dev/null || true)" == "Android" ]]; then
     echo "[QI] Detected Termux native Android ARM64!"

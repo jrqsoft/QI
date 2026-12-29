@@ -58,7 +58,7 @@ make bench
 ./build/qi stream-bench loyal-6gb.tdb
 ```
 
-### Build Patched `Loyal 6GB` Runtime for Android ARM64 (Termux or NDK)
+### Build or Run on Android ARM64 (Termux / `adb shell` — Zero External `.so`)
 
 The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`) and `explicit-post` Hadamard patch are bundled under `runtime/loyal-6gb/`.
 
@@ -66,8 +66,17 @@ The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6
 # On Android Termux (native ARM64) or Linux host:
 ./scripts/build_loyal_android.sh
 
-# Or cross-compile from Linux x86_64 with Android NDK:
+# Or cross-compile self-contained Android ARM64 (API 30, dotprod+fp16) with Android NDK:
 ANDROID_NDK=/path/to/android-ndk ./scripts/build_loyal_android.sh
+```
+
+Using the Android ARM64 runner (`android/run_qi_android.sh`) directly on the phone (Termux or `/data/local/tmp/qi`):
+
+```sh
+./run_qi_android.sh test                         # Run all 5 C11 suites on Android
+./run_qi_android.sh bench                        # Measure real VmRSS/VmHWM on UFS flash
+./run_qi_android.sh convert loyal-6gb.gguf loyal-6gb.tdb
+./run_qi_android.sh serve loyal-6gb.gguf 4096 4  # Launch patched Loyal 6GB (port 8080)
 ```
 
 ### Run the Interactive Self-Learning QI Agent

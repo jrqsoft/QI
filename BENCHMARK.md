@@ -25,10 +25,14 @@ All 4 verification suites passed with zero compiler warnings:
 
 ---
 
-## 2. Measured Performance (`make bench` + `objdump -d`)
+## 2. Measured Performance (`make bench` + `objdump -d` / `llvm-objdump -d`)
 
 - **Top-down OS-safe pinning (`src/qi_bare_metal.h`):** 4 CPUs online → `CPU 0..1` reserved for OS/IRQ/UI, **Compute pinned to `CPU 3`**, **Flash-I/O pinned to `CPU 2`**.
-- **Assembly register audit (`objdump -d --disassemble=qi_prompt_opcode64 build/qi_prompt.o`):** **`0` `push` / `0` `pop`** instructions (pure caller-saved leaf function, zero stack-frame spill).
+- **x86_64 assembly audit (`objdump -d`):** `qi_prompt_opcode64` = **`0` `push` / `0` `pop` / `0` `call`**; `qi_dot_tq1_0_f32` = **`0` `call`**.
+- **Android ARM64 (`aarch64-linux-android30`, `-march=armv8.2-a+dotprod+fp16`) assembly audit (`llvm-objdump -d`):**
+  - `qi_prompt_opcode64` = **`0` `stp` / `0` `ldp` / `0` `bl` / `0` stack touches** (runs strictly in caller-saved `x8..x17` + `prfm pldl2keep`, matching `bare_metal_regs.h`).
+  - `qi_dot_tq1_0_f32` = **`0` `bl`**.
+  - All 6 stripped Android ARM64 executables (`qi`, `gguf2tdb`, `qi_test`, `qi_bench`, patched Loyal 6GB `llama-server`, `llama-cli`) depend ONLY on Android system `[libc.so, libm.so, libdl.so]` via `/system/bin/linker64` (zero external `.so`).
 
 | Benchmark | Measured Metric | Details |
 |---|---|---|
