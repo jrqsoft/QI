@@ -54,6 +54,11 @@ User Prompt
 | **Linux x86_64** (4 CPUs VM) | `12.19 s` | `32.00 MiB` (`2,097,152` slots) | **`3.09` / `3.74` / `5.18 µs`** | **`0.80` / `1.01` / `1.17 µs`** | `41.36` / `57.33 MiB` | `12,452/12,452` OK (`0` err) |
 | **Poco Android ARM64** (8 CPUs + UFS, 11% bat. + 20 apps) | **`18.84 s`** | `32.00 MiB` (`2,097,152` slots) | **`4.69` / `5.92` / `7.31 µs`** | **`1.62` / `1.85` / `2.08 µs`** | **`36.37` / `56.58 MiB`** | **`1,831/1,831` OK (`0` err)** |
 
+<p align="center">
+  <img src="assets/poco-arm64-tests-v032.jpg" alt="Real Poco Android ARM64: 9/9 ALL TESTS PASSED (1,831 atomic concurrent opens, 0 errors) + 138.85 ns/prompt" width="320" />
+  <img src="assets/poco-arm64-1m-bench.jpg" alt="Real Poco Android ARM64: 1,000,000 lessons in 18.84s (HIT p99=7.31 us, MISS p99=2.08 us, 36.37 MiB RSS) + 1 GiB O_DIRECT" width="320" />
+</p>
+
 ### Linux x86_64 Reference (4-core VM, `O_DIRECT: YES`)
 
 | Layer | Workload | Measured Result |

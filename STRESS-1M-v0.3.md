@@ -142,5 +142,6 @@ Medido diretamente no silício físico do **Poco Android ARM64 (8 cores, `11.312
 | **Layer 2 (`TiozaoDB .tdb`, 1,00 GiB, `O_DIRECT: YES`)** | `0,88 GiB/s` (`1,142 s`) · `9,70 MiB` RSS | **`1,82 GiB/s`** (`0,551 s`) / **`2,06 GiB/s`** (50k) · **`12,47 MiB` RSS** |
 
 <p align="center">
-  <img src="assets/poco-arm64-1m-bench.jpg" alt="Real Poco Android ARM64 1,000,000-lesson qi_vault benchmark (p99=7.31 us HIT, p99=2.08 us MISS, 36.37 MiB VmRSS)" width="360" />
+  <img src="assets/poco-arm64-tests-v032.jpg" alt="Real Poco Android ARM64: 9/9 ALL TESTS PASSED (1,831 atomic concurrent opens, 0 errors)" width="320" />
+  <img src="assets/poco-arm64-1m-bench.jpg" alt="Real Poco Android ARM64 1,000,000-lesson qi_vault benchmark (p99=7.31 us HIT, p99=2.08 us MISS, 36.37 MiB VmRSS)" width="320" />
 </p>
