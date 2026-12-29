@@ -1,0 +1,194 @@
+/*
+ * QI — Queiroz Intelligence
+ * Prompt Interpreter (Layer 0) implementation.
+ */
+
+#include "qi_prompt.h"
+#include <string.h>
+
+static uint64_t qi_splitmix64(uint64_t *state) {
+    uint64_t z = (*state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+void qi_l1_table_init(qi_l1_table_t *tbl, uint64_t seed) {
+    memset(tbl, 0, sizeof(*tbl));
+    uint64_t s = (seed != 0) ? seed : QI_DEFAULT_SEED;
+
+    for (size_t i = 0; i < 256; ++i) {
+        /* Guarantee non-zero odd weights so every character contributes distinctly. */
+        tbl->lut[i] = qi_splitmix64(&s) | UINT64_C(1);
+    }
+    for (size_t i = 0; i < QI_POS_SALT_COUNT; ++i) {
+        tbl->pos_salt[i] = qi_splitmix64(&s);
+    }
+    for (size_t i = 0; i < QI_WORD_SALT_COUNT; ++i) {
+        tbl->wsalt[i] = qi_splitmix64(&s);
+    }
+
+    static const uint8_t punct_chars[] = {
+        ',', '.', ';', ':', '!', '?', '-', '/', '(', ')', '[', ']', '"', '\''
+    };
+    for (size_t i = 0; i < sizeof(punct_chars); ++i) {
+        tbl->is_punct[punct_chars[i]] = 1u;
+    }
+}
+
+static inline void qi_push_unique_word(qi_prompt_sig_t *out, uint64_t wop) {
+    if (out->word_op_count >= QI_MAX_INDEX_WORDS) {
+        return;
+    }
+    for (uint32_t i = 0; i < out->word_op_count; ++i) {
+        if (out->word_ops[i] == wop) {
+            return;
+        }
+    }
+    out->word_ops[out->word_op_count++] = wop;
+}
+
+void qi_prompt_analyze(const qi_l1_table_t *tbl,
+                       const uint8_t *msg,
+                       size_t len,
+                       qi_prompt_sig_t *out) {
+    uint64_t bag_acc  = 0;
+    uint64_t seq_acc  = 0;
+    uint64_t word_acc = 0;
+    size_t   wpos     = 0;
+    size_t   widx     = 0;
+
+    out->seq_op64      = 0;
+    out->bag_op64      = 0;
+    out->word_count    = 0;
+    out->byte_len      = (uint32_t)len;
+    out->word_op_count = 0;
+    out->_pad          = 0;
+
+    if (len > 0) {
+        QI_PREFETCH_L2(msg);
+    }
+
+    for (size_t i = 0; i < len; ++i) {
+        if ((i & 63u) == 0u && (i + 64u) < len) {
+            QI_PREFETCH_L2(&msg[i + 64u]);
+        }
+
+        uint8_t c = msg[i];
+
+        /* Whitespace closes the current word without adding a character weight. */
+        if (c <= 0x20u) {
+            if (word_acc != 0) {
+                bag_acc += word_acc;
+                seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+                qi_push_unique_word(out, word_acc);
+                word_acc = 0;
+                wpos = 0;
+                widx++;
+            }
+            continue;
+        }
+
+        /* Punctuation closes the current word AND adds its own distinct weight. */
+        if (tbl->is_punct[c]) {
+            if (word_acc != 0) {
+                bag_acc += word_acc;
+                seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+                qi_push_unique_word(out, word_acc);
+                word_acc = 0;
+                wpos = 0;
+                widx++;
+            }
+            uint64_t pw = tbl->lut[c];
+            bag_acc += pw;
+            seq_acc += pw ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+            widx++;
+            continue;
+        }
+
+        /*
+         * Core non-commutative accumulator: ADD + XOR with positional salt.
+         * Zero mul, zero bit-rotation, zero subtraction.
+         */
+        word_acc = (word_acc + tbl->lut[c]) ^ tbl->pos_salt[wpos & (QI_POS_SALT_COUNT - 1u)];
+        wpos++;
+    }
+
+    if (word_acc != 0) {
+        bag_acc += word_acc;
+        seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+        qi_push_unique_word(out, word_acc);
+        widx++;
+    }
+
+    out->seq_op64   = seq_acc;
+    out->bag_op64   = bag_acc;
+    out->word_count = (uint32_t)widx;
+}
+
+uint64_t qi_prompt_opcode64(const qi_l1_table_t *tbl,
+                            const uint8_t *msg,
+                            size_t len) {
+    uint64_t seq_acc  = 0;
+    uint64_t word_acc = 0;
+    size_t   wpos     = 0;
+    size_t   widx     = 0;
+
+    if (len > 0) {
+        QI_PREFETCH_L2(msg);
+    }
+
+    for (size_t i = 0; i < len; ++i) {
+        if ((i & 63u) == 0u && (i + 64u) < len) {
+            QI_PREFETCH_L2(&msg[i + 64u]);
+        }
+
+        uint8_t c = msg[i];
+
+        if (c <= 0x20u) {
+            if (word_acc != 0) {
+                seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+                word_acc = 0;
+                wpos = 0;
+                widx++;
+            }
+            continue;
+        }
+
+        if (tbl->is_punct[c]) {
+            if (word_acc != 0) {
+                seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+                word_acc = 0;
+                wpos = 0;
+                widx++;
+            }
+            seq_acc += tbl->lut[c] ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+            widx++;
+            continue;
+        }
+
+        word_acc = (word_acc + tbl->lut[c]) ^ tbl->pos_salt[wpos & (QI_POS_SALT_COUNT - 1u)];
+        wpos++;
+    }
+
+    if (word_acc != 0) {
+        seq_acc += word_acc ^ tbl->wsalt[widx & (QI_WORD_SALT_COUNT - 1u)];
+    }
+
+    return seq_acc;
+}
+
+uint32_t qi_prompt_word_overlap(const qi_prompt_sig_t *a,
+                                const qi_prompt_sig_t *b) {
+    uint32_t hits = 0;
+    for (uint32_t i = 0; i < a->word_op_count; ++i) {
+        uint64_t wa = a->word_ops[i];
+        for (uint32_t j = 0; j < b->word_op_count; ++j) {
+            if (wa == b->word_ops[j]) {
+                hits++;
+                break;
+            }
+        }
+    }
+    return hits;
+}

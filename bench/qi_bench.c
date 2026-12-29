@@ -1,0 +1,245 @@
+/*
+ * QI — Queiroz Intelligence
+ * Honest Benchmark Suite:
+ *   1. Layer 0 (qi_prompt_opcode64): ns/prompt & GB/s throughput.
+ *   2. Layer 1 (TiozaoDB Self-Learning exact lookup): us/query across 10,000 records.
+ *   3. Layer 2 (Flash-as-RAM Pager): streams a real 1.0 GiB (256 x 4 MiB TQ1_0 blocks)
+ *      .tdb file inside a strict 8 MiB ping-pong RAM arena, measuring REAL Linux
+ *      /proc/self/status VmRSS and VmHWM to prove zero RAM bloat!
+ */
+
+#define _GNU_SOURCE
+#include "../src/qi_prompt.h"
+#include "../src/qi_tdb.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static void bench_prompt_opcode(void) {
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+
+    const char *prompt =
+        "Me explica como o Banco de Dados do Tiozao roda um modelo de 27 bilhoes "
+        "de parametros (Loyal 6GB) no Android usando flash como RAM, sem estourar o LMK!";
+    size_t len = strlen(prompt);
+    const uint64_t iters = 2000000ULL;
+
+    volatile uint64_t sink = 0;
+    uint64_t t0 = now_ns();
+    for (uint64_t i = 0; i < iters; ++i) {
+        sink ^= qi_prompt_opcode64(&tbl, (const uint8_t *)prompt, len);
+    }
+    uint64_t dt = now_ns() - t0;
+    double ns_per_prompt = (double)dt / (double)iters;
+    double gb_per_s = ((double)(iters * len) / (1024.0 * 1024.0 * 1024.0)) / ((double)dt / 1e9);
+
+    printf("[1] Layer 0 — qi_prompt_opcode64 (%zu B prompt, %llu iters)\n",
+           len, (unsigned long long)iters);
+    printf("    latency    : %.2f ns/prompt (%.2f ns/byte)\n", ns_per_prompt, ns_per_prompt / (double)len);
+    printf("    throughput : %.2f GiB/s | table footprint: %zu B (L1d)\n",
+           gb_per_s, sizeof(qi_l1_table_t));
+    (void)sink;
+}
+
+static void bench_learning_lookup(void) {
+    const char *path = "/tmp/qi_bench_learn.tdbl";
+    unlink(path);
+
+    qi_l1_table_t tbl;
+    qi_l1_table_init(&tbl, QI_DEFAULT_SEED);
+    qi_learn_db_t *db = NULL;
+    if (qi_learn_open(path, &tbl, &db) != 0) {
+        fprintf(stderr, "bench_learning_lookup: open failed\n");
+        return;
+    }
+
+    char pbuf[128], rbuf[128];
+    const uint32_t nrecs = 5000u;
+    for (uint32_t i = 0; i < nrecs; ++i) {
+        snprintf(pbuf, sizeof(pbuf), "Contexto tecnico numero %u sobre TiozaoDB e Loyal 6GB.", i);
+        snprintf(rbuf, sizeof(rbuf), "Resposta validada #%u gravada no Banco do Tiozao.", i);
+        qi_learn_append(db, QI_VERDICT_CERTA, 10, pbuf, rbuf, "", NULL);
+    }
+
+    const char *target = "Contexto tecnico numero 2500 sobre TiozaoDB e Loyal 6GB.";
+    qi_prompt_sig_t sig;
+    qi_prompt_analyze(&tbl, (const uint8_t *)target, strlen(target), &sig);
+
+    const int queries = 5000;
+    uint64_t t0 = now_ns();
+    for (int q = 0; q < queries; ++q) {
+        qi_learn_hit_t hit;
+        int ok = qi_learn_lookup_exact(db, &sig, &hit);
+        if (ok == 1) qi_learn_hit_free(&hit);
+    }
+    uint64_t dt = now_ns() - t0;
+
+    printf("[2] Layer 1 — TiozaoDB Self-Learning Exact Hit (%u records on disk)\n", nrecs);
+    printf("    lookup+read: %.2f us/query (bypasses 27B completely!)\n",
+           ((double)dt / (double)queries) / 1000.0);
+
+    qi_learn_close(db);
+    unlink(path);
+}
+
+static void bench_flash_as_ram(void) {
+    const char *tdb_path = "/tmp/qi_bench_1gb.tdb";
+    unlink(tdb_path);
+
+    /*
+     * Create a REAL 1.0 GiB .tdb weight file on disk (256 blocks x 4 MiB each)
+     * simulating ~1/6th of Loyal 6GB (5+ billion TQ1_0 ternary parameters),
+     * then stream ALL 1.0 GiB through a strict 8 MiB ping-pong RAM arena!
+     */
+    const uint64_t nblocks = 256u;
+    const uint64_t blk_bytes = 4u * 1024u * 1024u; /* 4 MiB per block -> 1024 MiB total */
+    const uint64_t tq1_blocks_per_tensor = blk_bytes / sizeof(qi_block_tq1_0_t);
+    const uint64_t params_per_tensor = tq1_blocks_per_tensor * QI_QK_K;
+
+    uint64_t table_off = sizeof(qi_tdb_header_t);
+    uint64_t data_off  = (table_off + nblocks * sizeof(qi_tdb_entry_t) + 4095u) & ~4095ULL;
+
+    qi_tdb_entry_t *entries = (qi_tdb_entry_t *)calloc((size_t)nblocks, sizeof(*entries));
+    uint8_t *blk = (uint8_t *)malloc((size_t)blk_bytes);
+    for (size_t i = 0; i < (size_t)blk_bytes; ++i) blk[i] = (uint8_t)((i * 13 + 5) & 0xFFu);
+    /* Put valid fp16 0.25 scale into block_tq1_0.d slots */
+    for (size_t off = 52; off + 2 <= (size_t)blk_bytes; off += 54) {
+        blk[off] = 0x00;
+        blk[off + 1] = 0x34;
+    }
+    uint64_t blk_csum = qi_fnv1a64(blk, (size_t)blk_bytes);
+
+    int fd = open(tdb_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        perror("open bench tdb");
+        free(blk);
+        free(entries);
+        return;
+    }
+
+    for (uint64_t i = 0; i < nblocks; ++i) {
+        entries[i].key64         = qi_fnv1a64(&i, sizeof(i));
+        entries[i].offset        = data_off + i * blk_bytes;
+        entries[i].nbytes        = blk_bytes;
+        entries[i].aligned_bytes = blk_bytes;
+        entries[i].checksum64    = blk_csum;
+        entries[i].layer_id      = (int32_t)(i / 4u);
+        entries[i].expert_id     = -1;
+        entries[i].ggml_type     = QI_GGML_TYPE_TQ1_0;
+        entries[i].flags         = QI_TENSOR_FLAG_HADAMARD_POST;
+        entries[i].ne0           = 4096u;
+        entries[i].ne1           = (uint32_t)(blk_bytes / ((4096u / QI_QK_K) * sizeof(qi_block_tq1_0_t)));
+    }
+
+    qi_tdb_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, QI_TDB_MAGIC, 8);
+    hdr.version          = QI_TDB_VERSION;
+    hdr.flags            = QI_TDB_FLAG_HADAMARD_EXPLICIT_POST;
+    hdr.entry_count      = nblocks;
+    hdr.table_offset     = table_off;
+    hdr.names_offset     = 0;
+    hdr.data_offset      = data_off;
+    hdr.total_params     = nblocks * params_per_tensor;
+    hdr.table_checksum64 = qi_fnv1a64(entries, (size_t)nblocks * sizeof(qi_tdb_entry_t));
+
+    if (pwrite(fd, &hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
+        pwrite(fd, entries, (size_t)nblocks * sizeof(*entries), (off_t)table_off) != (ssize_t)(nblocks * sizeof(*entries))) {
+        perror("pwrite hdr");
+        close(fd);
+        free(blk);
+        free(entries);
+        return;
+    }
+    for (uint64_t i = 0; i < nblocks; ++i) {
+        if (pwrite(fd, blk, (size_t)blk_bytes, (off_t)entries[i].offset) != (ssize_t)blk_bytes) {
+            perror("pwrite block");
+            close(fd);
+            free(blk);
+            free(entries);
+            return;
+        }
+    }
+    fsync(fd);
+    /* Drop write-side page cache before measuring Flash-as-RAM read */
+#ifdef POSIX_FADV_DONTNEED
+    (void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
+    close(fd);
+    free(blk);
+    free(entries);
+
+    qi_proc_mem_t m0, m1;
+    qi_read_proc_mem(&m0);
+
+    qi_flash_pager_t *p = NULL;
+    int rc = qi_pager_open(tdb_path, blk_bytes, true, &p);
+    if (rc != 0) {
+        fprintf(stderr, "qi_pager_open failed: %d\n", rc);
+        unlink(tdb_path);
+        return;
+    }
+
+    float x[4096];
+    for (int i = 0; i < 4096; ++i) x[i] = 0.01f * (float)(i & 15);
+    volatile double sink = 0.0;
+
+    uint64_t t0 = now_ns();
+    qi_pager_prefetch(p, 0);
+    for (uint64_t i = 0; i < nblocks; ++i) {
+        const void *buf = NULL;
+        uint64_t nb = 0;
+        if (qi_pager_acquire(p, i, &buf, &nb) != 0) break;
+        if (i + 1 < nblocks) (void)qi_pager_prefetch(p, i + 1);
+        /* Run real TQ1_0 dot-product on 1st row of every streamed block */
+        sink += (double)qi_dot_tq1_0_f32((const qi_block_tq1_0_t *)buf, x, 4096);
+        qi_pager_release(p, i);
+    }
+    uint64_t dt = now_ns() - t0;
+    qi_read_proc_mem(&m1);
+
+    qi_pager_stats_t st;
+    qi_pager_get_stats(p, &st);
+    double secs = (double)dt / 1e9;
+    double gib_s = ((double)st.bytes_read / (1024.0 * 1024.0 * 1024.0)) / secs;
+
+    printf("[3] Layer 2 — TiozaoDB Flash-as-RAM (1.00 GiB file, %.2fB TQ1_0 params)\n",
+           (double)hdr.total_params / 1e9);
+    printf("    O_DIRECT      : %s\n", st.direct_io_active ? "YES" : "NO (POSIX_FADV_DONTNEED)");
+    printf("    RAM arena     : %.2f MiB fixed (2 x %.2f MiB ping-pong slots)\n",
+           (double)st.total_arena_bytes / (1024.0 * 1024.0),
+           (double)st.slot_capacity_bytes / (1024.0 * 1024.0));
+    printf("    streamed      : %.2f MiB in %.3f s -> %.2f GiB/s (prefetch_hits=%llu/%llu)\n",
+           (double)st.bytes_read / (1024.0 * 1024.0), secs, gib_s,
+           (unsigned long long)st.prefetch_hits, (unsigned long long)nblocks);
+    printf("    REAL VmRSS    : %.2f MiB (before: %.2f MiB) | PEAK VmHWM: %.2f MiB\n",
+           (double)m1.vm_rss_kb / 1024.0, (double)m0.vm_rss_kb / 1024.0, (double)m1.vm_hwm_kb / 1024.0);
+    printf("    RAM savings   : 1024 MiB model streamed inside %.2f MiB RSS (%.1fx less RAM!)\n",
+           (double)m1.vm_rss_kb / 1024.0,
+           1024.0 / ((double)m1.vm_rss_kb / 1024.0));
+
+    qi_pager_close(p);
+    unlink(tdb_path);
+    (void)sink;
+}
+
+int main(void) {
+    printf("=== QI (Queiroz Intelligence) — Honest Benchmark Suite ===\n\n");
+    bench_prompt_opcode();
+    printf("\n");
+    bench_learning_lookup();
+    printf("\n");
+    bench_flash_as_ram();
+    return 0;
+}

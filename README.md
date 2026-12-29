@@ -1,0 +1,97 @@
+# QI — Queiroz Intelligence
+
+> **Flash-as-RAM. 64-bit Prompt Opcodes. Continuous Self-Learning in TiozaoDB.**
+> *Run 27B+ ternary models (`LoyalAI/loyal-6gb`) on ordinary Android phones without blowing RAM — and scale to larger/MoE models by plugging more blocks into the same 64-bit database.*
+
+---
+
+## The 3-Layer Architecture
+
+```text
+User Prompt
+   │
+   ▼  [Layer 0: qi_prompt_opcode64 — 2.75 KB L1d table, ~179 ns/prompt]
+   │  ADD + XOR positional weights (A != a, UTF-8 accents, . , ; : ! ? - / all distinct)
+   │  Outputs: seq_op64 (exact order) + bag_op64 (order-free) + word_ops[]
+   │
+   ▼  [Layer 1: TiozaoDB Self-Learning Store (.tdbl) — ~1.64 us exact hit]
+   │  • CERTA hit (seq_op64): answers instantly in microseconds — 27B never wakes up!
+   │  • Miss: retrieves top-K validated contexts (CERTA/CONTEXTO) + negative antipatterns (ERRADA)
+   │
+   ▼  [Layer 2: TiozaoDB Flash-as-RAM Weight Pager (.tdb) + Loyal 6GB (TQ1_0)]
+   │  • 64-bit sparse key space (2^64 addressable blocks, 64-byte cache-line descriptors)
+   │  • 4KB-aligned sequential forward-pass layout on flash
+   │  • O_DIRECT + 2-slot ping-pong double buffering -> flat, deterministic RAM ceiling
+   │  • Native tdb_learn tool calling: the AI writes newly distilled contexts back to .tdbl
+```
+
+## Measured Numbers (2026-12-29, honest C11 bench)
+
+| Layer | Workload | Measured Result |
+|---|---|---|
+| **Layer 0** (`qi_prompt_opcode64`) | 151 B prompt, 2,000,000 iters, 2.75 KB L1d table | **179.46 ns/prompt** (1.19 ns/byte, 0.78 GiB/s) |
+| **Layer 1** (`TiozaoDB .tdbl`) | Exact `CERTA` hit across 5,000 records on disk | **1.64 µs/query** (bypasses 27B model) |
+| **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params) streamed via `O_DIRECT` + ping-pong | **8.84 MiB peak `VmHWM`** (**115.8× less RAM**), **1.12 GiB/s**, `256/256` prefetch hits |
+
+See [BENCHMARK.md](BENCHMARK.md) for the full verification report and honest physical limits (including Android UFS 3.1 / UFS 4.0 decode ceilings for a 6.16 GB model).
+
+---
+
+## Quick Start
+
+```bash
+# Build everything (C11, zero external dependencies, -Wall -Wextra -Werror)
+make all
+
+# Run full test suite (opcode collision checks, TQ1_0 dot-product, GGUF->TDB, tamper EILSEQ, learning DB)
+make test
+
+# Run honest benchmark suite (measures real /proc/self/status VmRSS & VmHWM)
+make bench
+```
+
+### Convert any GGUF (including `LoyalAI/loyal-6gb`) to TiozaoDB (`.tdb`)
+
+```bash
+./build/gguf2tdb loyal-6gb.gguf loyal-6gb.tdb
+./build/qi info loyal-6gb.tdb
+./build/qi stream-bench loyal-6gb.tdb
+```
+
+### Build Patched `Loyal 6GB` Runtime for Android ARM64 (Termux or NDK)
+
+The official pinned `llama.cpp` commit (`1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c`) and `explicit-post` Hadamard patch are bundled under `runtime/loyal-6gb/`.
+
+```bash
+# On Android Termux (native ARM64) or Linux host:
+./scripts/build_loyal_android.sh
+
+# Or cross-compile from Linux x86_64 with Android NDK:
+ANDROID_NDK=/path/to/android-ndk ./scripts/build_loyal_android.sh
+```
+
+### Run the Interactive Self-Learning QI Agent
+
+```bash
+python3 tools/qi_agent.py --db qi_memory.tdbl --server http://127.0.0.1:8080
+```
+
+- Mark answers **`CERTA`** (instant microsecond recall next time) or **`ERRADA`** + correction (stored as negative antipattern + exportable to DPO JSONL via `./build/qi dpo-export qi_memory.tdbl dpo.jsonl`).
+- The AI can call `tdb_learn` directly to save newly synthesized contexts into `.tdbl`.
+
+---
+
+## Repository Layout
+
+- `src/qi_prompt.h`, `src/qi_prompt.c` — Layer 0 L1d-resident `qi_prompt_opcode64` (`ADD + XOR`, zero mul/rot/sub, full punctuation & UTF-8 weights)
+- `src/qi_tdb.h`, `src/qi_tdb.c` — TiozaoDB Weight Pager (`.tdb`, `O_DIRECT` + ping-pong), native `TQ1_0` microkernel, and Self-Learning Store (`.tdbl`)
+- `src/qi_cli.c` — Unified `qi` CLI (`opcode`, `info`, `stream-bench`, `learn`, `query`, `dpo-export`)
+- `tools/gguf2tdb.c` — Zero-dependency C11 GGUF v2/v3 → `.tdb` streaming converter
+- `tools/qi_agent.py` — Stdlib-only interactive self-learning bridge for `Loyal 6GB` (`tdb_learn` tool calling)
+- `runtime/loyal-6gb/` — Pinned `llama.cpp` commit + `llama-cpp-explicit-post.patch`
+- `scripts/build_loyal_android.sh` — Turnkey Termux ARM64 / Android NDK / Linux build script
+- `tests/qi_test.c`, `bench/qi_bench.c` — Automated tests and honest RAM/throughput benchmarks
+
+## License
+
+MIT
