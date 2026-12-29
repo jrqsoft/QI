@@ -22,7 +22,10 @@ if [[ -n "${ANDROID_NDK:-}" ]]; then
     API="${ANDROID_API:-30}"
     CC_BIN="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${API}-clang"
     echo "[QI] Cross-compiling QI tools for Android ARM64 (API ${API})..."
-    make -C "${ROOT_DIR}" CC="${CC_BIN}" CFLAGS="-std=c11 -O3 -Wall -Wextra -Werror -march=armv8.2-a+dotprod" LDFLAGS="" \
+    make -C "${ROOT_DIR}" clean
+    make -C "${ROOT_DIR}" CC="${CC_BIN}" \
+        CFLAGS="-std=c11 -D_GNU_SOURCE -O3 -fomit-frame-pointer -Wall -Wextra -Werror -march=armv8.2-a+dotprod+fp16" \
+        LDFLAGS="-lm" \
         build/qi build/gguf2tdb
 else
     echo "[QI] Building QI tools for host ($(uname -m))..."
@@ -30,15 +33,15 @@ else
 fi
 
 # 2. Fetch and patch llama.cpp at the exact Loyal 6GB commit
-mkdir -p "${ROOT_DIR}/third_party"
-if [[ ! -d "${LLAMA_DIR}/.git" ]]; then
-    echo "[QI] Cloning ggml-org/llama.cpp..."
-    git clone https://github.com/ggml-org/llama.cpp "${LLAMA_DIR}"
-fi
-
+mkdir -p "${LLAMA_DIR}"
 cd "${LLAMA_DIR}"
-git fetch --all --tags >/dev/null 2>&1 || true
-git checkout --force "${COMMIT}"
+if [[ ! -d ".git" ]]; then
+    echo "[QI] Fetching ggml-org/llama.cpp at ${COMMIT}..."
+    git init
+    git remote add origin https://github.com/ggml-org/llama.cpp.git
+fi
+git fetch --depth 1 origin "${COMMIT}"
+git checkout --force FETCH_HEAD
 
 if git apply --check "${PATCH}" 2>/dev/null; then
     echo "[QI] Applying Loyal 6GB explicit-post Hadamard patch..."
