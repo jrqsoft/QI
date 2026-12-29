@@ -136,4 +136,4 @@ python3 tools/qi_agent.py --db qi_memory.tdbl --server http://127.0.0.1:8080 --a
 
 ## License
 
-MIT
+Apache License 2.0 (aligned with `LoyalAI/loyal-6gb` / Qwen 3.8 base model; see [LICENSE](LICENSE)).
