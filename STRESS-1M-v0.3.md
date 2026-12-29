@@ -129,17 +129,17 @@ Medido diretamente no silício físico do **Poco Android ARM64 (8 cores, `11.312
 - **Suite de integridade no celular (`./run_qi_android.sh test`):** **9/9 `ALL TESTS PASSED`**, incluindo **`test_vault_concurrency_atomic` (`1.831` aberturas concorrentes durante 25 commits atômicos: `0 EINVAL`, `0 EIO`, `0` leituras rasgadas)**.
 - **Pinning & 1/8 RAM no Poco:** `CPU 0..1` livres para Android · **Compute `CPU 7`** · **Flash-I/O `CPU 6`** · teto adaptativo `1/8` = `1.414 MiB` (`2 × 707 MiB`, `LMK halvings = 0`, sob demanda).
 
-| Métrica (`v0.3.1` / `v0.3.2`) | Linux x86_64 (4 CPUs VM) | **Poco Android ARM64 (8 CPUs + UFS real)** |
+| Métrica (`qi_bench 1000000` idêntico, `v0.3.2`) | Linux x86_64 (4 CPUs VM) | **Poco Android ARM64 (8 CPUs + UFS, 11% bat. + 20 apps)** |
 |---|---:|---:|
-| **Layer 0: `qi_prompt_opcode64` (151 B, 2M iters)** | `146,13 ns/prompt` (`0,96 GiB/s`, `0 push/pop`) | **`138,36 ns/prompt` (`1,02 GiB/s`, `0 stp/ldp`)** |
-| **Layer 1 (`.tdbl`, 5k) `p50` / `p95` / `p99`** | `1,43` / `1,47` / `1,51 µs` | **`4,08` / `4,31` / `4,54 µs`** |
+| **Layer 0: `qi_prompt_opcode64` (151 B, 2M iters)** | `161,30 ns/prompt` (`0,87 GiB/s`, `0 push/pop`) | **`138,36 ns/prompt` (`1,02 GiB/s`, `0 stp/ldp`)** |
+| **Layer 1 (`.tdbl`, 5k) `p50` / `p95` / `p99`** | `1,53` / `2,18` / `14,99 µs` | **`4,08` / `4,31` / `4,54 µs`** |
 | **Layer 1 (`qi_vault` 50k): ingestão / `VmRSS`** | `440,3 ms` · `5,63 MiB` | **`650,2 ms` · `10,68 MiB`** (`load=38,15%`) |
-| **Layer 1 (`qi_vault` 1.000.000): ingestão total** | `12,49 s` | **`18,84 s`** (`18.839,2 ms` no celular!) |
+| **Layer 1 (`qi_vault` 1.000.000): ingestão total** | **`12,19 s`** (`12.186,5 ms`) | **`18,84 s`** (`18.839,2 ms`) |
 | **Layer 1 (`qi_vault` 1M): `qi_master.idx` / carga** | `2.097.152` slots (`32,00 MiB`, `47,68%`) | **`2.097.152` slots (`32,00 MiB`, `47,68%`)** |
-| **Layer 1 (`qi_vault` 1M): `VmRSS` / `VmHWM` real** | `~32,7 MiB` / `~48+ MiB` | **`36,37 MiB` / `56,58 MiB`** *(confirma pico `+16 MiB` do rehash)* |
-| **Layer 1 (`qi_vault` 1M) HIT `p50` / `p95` / `p99` / `max`** | `3,20` / `5,00` / `6,89` / `77,34 µs` | **`4,69` / `5,92` / `7,31` / `152,38 µs`** (`5.000/5.000`) |
-| **Layer 1 (`qi_vault` 1M) MISS `p50` / `p95` / `p99` / `max`** | `0,81` / `1,07` / `1,26` / `41,52 µs` | **`1,62` / `1,85` / `2,08` / `38,85 µs`** (`5.000/5.000`) |
-| **Layer 2 (`TiozaoDB .tdb`, 1,00 GiB, `O_DIRECT: YES`)** | `1,20 GiB/s` · `8,98 MiB` RSS (`114×` menos RAM) | **`2,06 GiB/s`** (50k) / **`1,82 GiB/s`** (1M) · **`12,47 MiB` RSS (`82,1×` menos RAM)** |
+| **Layer 1 (`qi_vault` 1M): `VmRSS` / `VmHWM` real** | `41,36 MiB` / `57,33 MiB` | **`36,37 MiB` / `56,58 MiB`** *(5 MiB a menos de RAM!)* |
+| **Layer 1 (`qi_vault` 1M) HIT `p50` / `p95` / `p99` / `max`** | **`3,09` / `3,74` / `5,18` / `41,35 µs`** (`5k/5k`) | **`4,69` / `5,92` / `7,31` / `152,38 µs`** (`5k/5k`) |
+| **Layer 1 (`qi_vault` 1M) MISS `p50` / `p95` / `p99` / `max`** | **`0,80` / `1,01` / `1,17` / `26,61 µs`** (`5k/5k`) | **`1,62` / `1,85` / `2,08` / `38,85 µs`** (`5k/5k`) |
+| **Layer 2 (`TiozaoDB .tdb`, 1,00 GiB, `O_DIRECT: YES`)** | `0,88 GiB/s` (`1,142 s`) · `9,70 MiB` RSS | **`1,82 GiB/s`** (`0,551 s`) / **`2,06 GiB/s`** (50k) · **`12,47 MiB` RSS** |
 
 <p align="center">
   <img src="assets/poco-arm64-1m-bench.jpg" alt="Real Poco Android ARM64 1,000,000-lesson qi_vault benchmark (p99=7.31 us HIT, p99=2.08 us MISS, 36.37 MiB VmRSS)" width="360" />

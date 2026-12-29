@@ -47,12 +47,12 @@ User Prompt
 | **Layer 1** (`qi_vault` **1,000,000 lessons!**) | `2,097,152 × 16 B` (`32.00 MiB`, `47.68%` load), ingested in `18.84 s` | **HIT `p50 4.69 µs` / `p99 7.31 µs`** · **MISS `p50 1.62 µs` / `p99 2.08 µs`** (`5k/5k`) · **`36.37 MiB` `VmRSS`** (`56.58 MiB` `VmHWM`) |
 | **Layer 2** (`TiozaoDB .tdb` Flash-as-RAM) | **1.00 GiB** (`5.09B TQ1_0` params), **`O_DIRECT: YES`**, 8 MiB ping-pong | **`2.06 GiB/s`** (`0.485 s`) / **`12.47 MiB` `VmRSS`** (**82.1× less RAM**), `256/256` prefetch hits |
 
-### Side-by-Side at 1,000,000 Committed Lessons (`qi_vault` v0.3.2 — Pure CPU)
+### Side-by-Side at 1,000,000 Committed Lessons (`qi_bench 1000000`, `v0.3.2` — Pure CPU)
 
 | Hardware | Ingest 1M | `qi_master.idx` (`47.68%` load) | HIT (`p50` / `p95` / `p99`) | MISS (`p50` / `p95` / `p99`) | `VmRSS` / `VmHWM` | Concurrency (`rename` atomic) |
 |---|---:|---|---:|---:|---:|---|
-| **Linux x86_64** (4 CPUs VM) | `12.49 s` | `32.00 MiB` (`2,097,152` slots) | **`3.20` / `5.00` / `6.89 µs`** | **`0.81` / `1.07` / `1.26 µs`** | `~32.7 MiB` / `~48+ MiB` | `12,452/12,452` OK (`0` err) |
-| **Poco Android ARM64** (8 CPUs + UFS) | **`18.84 s`** | `32.00 MiB` (`2,097,152` slots) | **`4.69` / `5.92` / `7.31 µs`** | **`1.62` / `1.85` / `2.08 µs`** | **`36.37` / `56.58 MiB`** | **`1,831/1,831` OK (`0` err)** |
+| **Linux x86_64** (4 CPUs VM) | `12.19 s` | `32.00 MiB` (`2,097,152` slots) | **`3.09` / `3.74` / `5.18 µs`** | **`0.80` / `1.01` / `1.17 µs`** | `41.36` / `57.33 MiB` | `12,452/12,452` OK (`0` err) |
+| **Poco Android ARM64** (8 CPUs + UFS, 11% bat. + 20 apps) | **`18.84 s`** | `32.00 MiB` (`2,097,152` slots) | **`4.69` / `5.92` / `7.31 µs`** | **`1.62` / `1.85` / `2.08 µs`** | **`36.37` / `56.58 MiB`** | **`1,831/1,831` OK (`0` err)** |
 
 ### Linux x86_64 Reference (4-core VM, `O_DIRECT: YES`)
 
