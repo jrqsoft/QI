@@ -1,0 +1,7 @@
+LOGS QI — 29/12/2026 (Muse, America/Sao_Paulo)
+1M licoes Muse: ingest 22,3s HIT p50 7,34us MISS 1,70us pico 56,66MiB acerto 5000/5000
+1M licoes Poco (print tiozao): ingest 18,8s HIT p50 4,69us pico 56,58MiB bateria ~10% RAM livre 3524MiB
+Tabuada: 7x8=56 HIT 4-5us; 8x7 MISS exato, contexto certo 19-42us
+Movimento pernas: frames 102 bytes HIT 5us (texto ensinado pelo Muse, nao imagem)
+QI Certification prototipo 3 estados testado local
+Declaracao Muse 29/12/2026 22:58 -03
